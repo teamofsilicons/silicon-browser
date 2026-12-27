@@ -3,7 +3,7 @@ name: ci
 on:
   push:
     # Its pull request runs the same checks.
-    branches-ignore: [next/pods]
+    branches: [staging]
   # A draft is not checked until it is marked as ready.
   pull_request:
     branches: [staging]

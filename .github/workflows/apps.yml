@@ -13,7 +13,7 @@ on:
         default: ''
   push:
     # Changes the backend, and offers no package.
-    branches-ignore: [next/pods]
+    branches: [staging]
     paths:
       - apps.yaml
       - .github/workflows/apps.yml
