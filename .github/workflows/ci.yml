@@ -6,6 +6,7 @@ on:
     branches-ignore: [next/pods]
   # A draft is not checked until it is marked as ready.
   pull_request:
+    branches: [staging]
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
