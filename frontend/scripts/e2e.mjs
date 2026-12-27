@@ -431,7 +431,8 @@ scenario('recordings, usage and settings: polling, safe links, archive, hide, to
   await page.goto(`${origin}/recordings`, { waitUntil: 'load' });
   const list = rows(page, 'Recordings'), links = page.getByRole('list', { name: 'Recordings' }).getByRole('link', { name: /^Watch / });
   await list.first().waitFor();
-  assert.deepEqual(await page.getByRole('list', { name: 'Recordings' }).locator('strong').allInnerTexts(), ['Vendor research', 'Checkout flow audit', 'Supplier onboarding', 'Hotel prices'], 'newest first');
+  // Not the inner texts: the browser leaves those empty for a row it has not drawn yet (content-visibility).
+  assert.deepEqual(await page.getByRole('list', { name: 'Recordings' }).locator('strong').allTextContents(), ['Vendor research', 'Checkout flow audit', 'Supplier onboarding', 'Hotel prices'], 'newest first');
   await list.getByText('This recording is not available yet.').waitFor(); await list.getByText('The browser service did not provide a recording for this session.').waitFor();
   assert.equal(await links.count(), 1, 'only the safe https link renders');
   assert.deepEqual(await links.first().evaluate(link => [link.getAttribute('href'), link.target, link.rel]), ['https://briefcase.example/recordings/checkout-flow-audit', '_blank', 'noopener noreferrer']);
