@@ -590,7 +590,7 @@ scenario('addresses: each page has its headers, no page holds a sign-in code, an
   for (const address of [home.match(/\/_next\/static\/[^"]+\.css/)[0], home.match(/\/fonts\/[^"]+\.woff2/)[0], '/art/horizon-day-v1.webp']) {
     const response = await get(address); assert.equal(response.status(), 200, address); assert.equal(response.headers()['cache-control'], 'public, max-age=31536000, immutable', address);
   }
-  for (const address of ['/api/v1/me', '/auth/obo/callback', '/usage/more', '/app.html', '/docs/api.html', '/.env', '/docs/%2e%2e/.env', '/package.json', '/src/lib/serve.ts']) {
+  for (const address of ['/api/me', '/auth/obo/callback', '/usage/more', '/app.html', '/docs/api.html', '/.env', '/docs/%2e%2e/.env', '/package.json', '/src/lib/serve.ts']) {
     const response = await get(address); assert.equal(response.status(), 404, address); assert.equal(response.headers()['content-security-policy'], PUBLIC, address);
   }
 });

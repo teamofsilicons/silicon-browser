@@ -10,7 +10,7 @@ The September 5 review found an incorrect execution architecture: `browser run` 
 
 `browser run` obtains an authorized session connection through the Rust client, then runs the native controller on the caller's machine. The controller connects directly to the remote CDP WebSocket. AWS never launches the controller, executes the command, proxies CDP, or relays stdout/stderr. A website live view similarly loads the authorized remote viewer directly in an iframe.
 
-`GET /api/v1/sessions/{id}/connection` returns a sensitive connection capability with the immutable requesting principal and session expiry. The response is `Cache-Control: no-store`. Renewal requires current IAM authorization, an active, unexpired session, and the current profile ACL. Historical participation alone does not restore removed profile access.
+`GET /api/sessions/{id}/connection` returns a sensitive connection capability with the immutable requesting principal and session expiry. The response is `Cache-Control: no-store`. Renewal requires current IAM authorization, an active, unexpired session, and the current profile ACL. Historical participation alone does not restore removed profile access.
 
 The CLI keeps private state separately for each normalized backend URL. Local controller namespaces include backend, organization, immutable principal and session. A local lock serializes concurrent invocations in that namespace. Different machines can control the same remote session concurrently; AWS does not serialize their actions. The CLI caches a connection for at most 60 seconds and never beyond its session expiry.
 
@@ -22,7 +22,7 @@ Connection replacement and controller/session lifecycle options remain owned by 
 
 ## Command logs
 
-After an action completes, the CLI saves a report locally and sends `POST /api/v1/sessions/{id}/commands`. This route only stores telemetry. The report contains a stable command UUID, command text, flags, client timestamps, exit code and a truncation indicator. It has no stdout/stderr fields; browser output stays local. For Silicon-initiated sessions, command text is encrypted at rest. Carbon-initiated sessions retain no command history.
+After an action completes, the CLI saves a report locally and sends `POST /api/sessions/{id}/commands`. This route only stores telemetry. The report contains a stable command UUID, command text, flags, client timestamps, exit code and a truncation indicator. It has no stdout/stderr fields; browser output stays local. For Silicon-initiated sessions, command text is encrypted at rest. Carbon-initiated sessions retain no command history.
 
 Repeating an identical report returns its original receipt. Reusing its UUID with different metadata or another principal returns `409 command_report_conflict`. A failed upload never reruns the browser action. `browser session sync SESSION_ID` retries saved reports; explicit session end attempts to flush that session's queue first.
 

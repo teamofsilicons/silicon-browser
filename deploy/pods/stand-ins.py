@@ -22,8 +22,8 @@ dora (a Carbon with an account in an organization, c:dora.acme-c56d03).
 Alice, Bob and Scout are in the group north, the others in the group south.
 
   Access token        test.alice.token               works at once, for as long as this runs
-  Short-lived token   slt_alice-ANYTHING             works once, for POST /api/v1/auth/exchange
-  Refresh token       sar_alice-ANYTHING             works once, for POST /api/v1/auth/refresh
+  Short-lived token   slt_alice-ANYTHING             works once, for POST /api/auth/exchange
+  Refresh token       sar_alice-ANYTHING             works once, for POST /api/auth/refresh
 
 Control address, http://127.0.0.1:9100, JSON in and out:
 
@@ -133,14 +133,14 @@ def accounts(request):
     secret = base64.b64encode(f"{APP}:{OPTIONS.app_secret}".encode()).decode()
     if request.headers.get("authorization") != f"Basic {secret}":
         raise Answer(401, {"error": "invalid_client"})
-    if path == "/v1/oauth/introspect":
+    if path == "/oauth/introspect":
         return introspect(form.get("token", ""))
-    if path == "/v1/oauth/token":
+    if path == "/oauth/token":
         return sign_in(form)
-    if path == "/v1/oauth/revoke":
+    if path == "/oauth/revoke":
         TOKENS.pop(form.get("token"), None)
         return {}
-    if found := re.fullmatch(r"/v1/accounts/(by-id/)?(.+)", path):
+    if found := re.fullmatch(r"/accounts/(by-id/)?(.+)", path):
         field = "id" if found[1] else "uuid"
         for account in PEOPLE.values():
             if account[field] == found[2]:

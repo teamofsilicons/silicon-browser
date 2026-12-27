@@ -100,7 +100,7 @@ async fn age(fixture: &Fixture, session_id: &str, by: TimeDelta) {
 async fn a_recording_is_compressed_stored_and_watched_with_a_fresh_link_each_time() {
     let (fixture, aws) = storing().await;
     let id = ended(&fixture, "stored").await;
-    let path = format!("/api/v1/recordings/{id}");
+    let path = format!("/api/recordings/{id}");
     let (_, before) = read(&fixture, "GET", &path).await;
     assert_eq!(before["data"]["status"], "pending", "the provider's link is not handed out");
     assert!(before["data"].get("briefcase_link").is_none());
@@ -118,7 +118,7 @@ async fn a_recording_is_compressed_stored_and_watched_with_a_fresh_link_each_tim
     assert_eq!(recording["size_bytes"], 250_000);
     let link = recording["briefcase_link"].as_str().unwrap();
     assert!(link.contains(&format!("/videos/recordings/ready/{id}.mp4?")) && link.contains("X-Amz-Expires=3600"));
-    let (_, list) = read(&fixture, "GET", "/api/v1/recordings").await;
+    let (_, list) = read(&fixture, "GET", "/api/recordings").await;
     assert!(list["data"][0]["briefcase_link"].is_string());
     // Requesting what can be watched already changes nothing.
     let (status, same) = read(&fixture, "POST", &format!("{path}/request")).await;
@@ -132,7 +132,7 @@ async fn an_archived_recording_comes_back_on_request() {
     let id = ended(&fixture, "archived").await;
     fixture.state.store_next_recording(Utc::now()).await.unwrap();
     age(&fixture, &id, TimeDelta::days(3)).await;
-    let path = format!("/api/v1/recordings/{id}");
+    let path = format!("/api/recordings/{id}");
     let archived = read(&fixture, "GET", &path).await.1["data"].clone();
     assert_eq!((&archived["status"], &archived["storage"]), (&json!("available"), &json!("archived")));
     assert!(archived.get("briefcase_link").is_none() && archived.get("ready_until").is_none());
@@ -173,9 +173,9 @@ async fn trouble_is_retried_and_a_stored_video_is_never_made_twice() {
     // The archive is down when someone asks.
     age(&fixture, &id, TimeDelta::days(2)).await;
     aws.lock().unwrap().broken = true;
-    let (status, body) = read(&fixture, "POST", &format!("/api/v1/recordings/{id}/request")).await;
+    let (status, body) = read(&fixture, "POST", &format!("/api/recordings/{id}/request")).await;
     assert_eq!((status, &body["error"]["code"]), (StatusCode::SERVICE_UNAVAILABLE, &json!("archive_unavailable")));
-    assert_eq!(read(&fixture, "GET", &format!("/api/v1/recordings/{id}")).await.1["data"]["storage"], "archived");
+    assert_eq!(read(&fixture, "GET", &format!("/api/recordings/{id}")).await.1["data"]["storage"], "archived");
 }
 
 #[tokio::test]
@@ -190,10 +190,10 @@ async fn recordings_end_when_the_provider_or_the_archive_has_deleted_them() {
         .await
         .unwrap();
     fixture.state.refresh_stored_recordings_once(Utc::now()).await.unwrap();
-    let (status, gone) = read(&fixture, "GET", &format!("/api/v1/recordings/{lost}")).await;
+    let (status, gone) = read(&fixture, "GET", &format!("/api/recordings/{lost}")).await;
     assert_eq!((status, &gone["data"]["status"]), (StatusCode::OK, &json!("failed")));
     assert_eq!(gone["data"]["delivery_error"], "recording_expired");
-    let (status, refused) = read(&fixture, "POST", &format!("/api/v1/recordings/{lost}/request")).await;
+    let (status, refused) = read(&fixture, "POST", &format!("/api/recordings/{lost}/request")).await;
     assert_eq!((status, &refused["error"]["code"]), (StatusCode::CONFLICT, &json!("invalid_state")));
 
     let old = ended(&fixture, "old").await;

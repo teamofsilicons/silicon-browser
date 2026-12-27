@@ -326,8 +326,8 @@ fn bare_command_uses_environment_auth_and_live_service_discovery() {
 
     let requests = server.finish();
     assert_eq!(requests.len(), 2);
-    assert_eq!((&requests[0].method, &requests[0].path), (&"GET".into(), &"/api/v1/me".into()));
-    assert_eq!((&requests[1].method, &requests[1].path), (&"GET".into(), &"/api/v1/services".into()));
+    assert_eq!((&requests[0].method, &requests[0].path), (&"GET".into(), &"/api/me".into()));
+    assert_eq!((&requests[1].method, &requests[1].path), (&"GET".into(), &"/api/services".into()));
     for request in requests {
         assert_eq!(
             request.headers.get("authorization").map(String::as_str),
@@ -381,7 +381,7 @@ fn profile_show_displays_ids_and_pending_grants_with_older_server_fallback() {
         }
         let requests = server.finish();
         assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].path, "/api/v1/profiles/profile-1");
+        assert_eq!(requests[0].path, "/api/profiles/profile-1");
     }
 }
 
@@ -422,7 +422,7 @@ fn profile_busy_renders_structured_owner_session_and_expiry_details() {
     assert_eq!(requests.len(), 1);
     let request = &requests[0];
     assert_eq!(request.method, "POST");
-    assert_eq!(request.path, "/api/v1/sessions");
+    assert_eq!(request.path, "/api/sessions");
     assert_eq!(request.headers.get("authorization").map(String::as_str), Some("Bearer jwt.binary_contract.signature"));
     assert!(!request.headers.contains_key("x-org-id"));
     assert_eq!(
@@ -482,7 +482,7 @@ fn run_executes_locally_without_sending_telemetry_or_saving_command_history() {
     let requests = server.finish();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].method, "GET");
-    assert_eq!(requests[0].path, "/api/v1/sessions/session-1/connection");
+    assert_eq!(requests[0].path, "/api/sessions/session-1/connection");
     assert!(requests[0].body.is_empty());
 }
 
@@ -566,7 +566,7 @@ fn an_older_connection_is_used_at_once_while_access_is_checked_beside_it() {
 
     let requests = server.finish();
     assert!(requests.len() >= 4);
-    assert!(requests.iter().all(|request| request.path == "/api/v1/sessions/session-1/connection"));
+    assert!(requests.iter().all(|request| request.path == "/api/sessions/session-1/connection"));
 }
 
 #[cfg(unix)]
@@ -599,7 +599,7 @@ fn search_uses_the_account_directly_without_discovery() {
     isolated_sb(&root.path().join("state"), &server.base_url).args(["search", "query"]).assert().success();
     let requests = server.finish();
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].path, "/api/v1/search");
+    assert_eq!(requests[0].path, "/api/search");
     assert!(!requests[0].headers.contains_key("x-org-id"));
 }
 
@@ -677,7 +677,7 @@ fn setup_exchanges_an_environment_slt_without_letting_it_shadow_the_oat() {
         .success();
     let requests = setup_server.finish();
     assert_eq!(requests.len(), 4);
-    assert_eq!(requests[0].path, "/api/v1/auth/exchange");
+    assert_eq!(requests[0].path, "/api/auth/exchange");
     assert!(!requests[0].headers.contains_key("authorization"));
     assert_eq!(requests[0].json(), json!({"short_lived_token": short_lived, "contract_version":2}));
     for request in &requests[1..] {
@@ -737,8 +737,8 @@ fn setup_with_environment_jwt_preserves_the_stored_identity_binding() {
     let _backend_url = server.base_url.clone();
     let requests = server.finish();
     assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0].path, "/api/v1/me");
-    assert_eq!(requests[1].path, "/api/v1/services");
+    assert_eq!(requests[0].path, "/api/me");
+    assert_eq!(requests[1].path, "/api/services");
     for request in requests {
         assert_eq!(request.headers.get("authorization").map(String::as_str), Some("Bearer jwt.temporary.signature"));
         assert!(!request.headers.contains_key("x-org-id"));
@@ -922,7 +922,7 @@ fn login_status_refreshes_expired_credentials_and_preserves_service_failures() {
         .stderr(predicate::str::contains("unavailable"));
     assert_eq!(fs::read(partition_state(&home, &server.base_url)).unwrap(), saved);
     let requests = server.finish();
-    assert_eq!(requests[0].path, "/api/v1/auth/refresh");
+    assert_eq!(requests[0].path, "/api/auth/refresh");
     assert_eq!(requests[1].headers["authorization"], "Bearer jwt.recovered.signature");
 }
 
@@ -941,8 +941,8 @@ fn marked_pre_handler_rejection_recovers_owned_auth_once_for_control_plane_reque
     let _backend_url = server.base_url.clone();
     let requests = server.finish();
     assert_eq!(requests.len(), 3);
-    assert_eq!(requests[0].path, "/api/v1/profiles");
-    assert_eq!(requests[1].path, "/api/v1/auth/refresh");
+    assert_eq!(requests[0].path, "/api/profiles");
+    assert_eq!(requests[1].path, "/api/auth/refresh");
     assert_eq!(requests[1].json(), json!({"refresh_token":"sar_owned","contract_version":2}));
     assert_eq!(requests[2].path, requests[0].path);
     assert_eq!(requests[2].body, requests[0].body);
@@ -1005,7 +1005,7 @@ fn one_cli_invocation_reuses_its_own_recovery_for_later_metadata_requests() {
     isolated_sb(&home, &server.base_url).env_remove("SB_AUTHTOKEN").assert().success();
     let requests = server.finish();
     assert_eq!(requests.len(), 4);
-    assert_eq!(requests[3].path, "/api/v1/services");
+    assert_eq!(requests[3].path, "/api/services");
     assert_eq!(requests[3].headers.get("authorization").unwrap(), "Bearer jwt.recovered.signature");
 }
 
@@ -1066,7 +1066,7 @@ fn queued_telemetry_from_previous_releases_is_discarded_without_delivery() {
     }
     let requests = server.finish();
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].path, "/api/v1/sessions/session-1/connection");
+    assert_eq!(requests[0].path, "/api/sessions/session-1/connection");
     assert_eq!(fs::read_to_string(calls).unwrap(), "action\naction\n");
 }
 
@@ -1148,7 +1148,7 @@ fn a_refresh_only_login_saves_the_rotated_pair_before_continuing() {
     assert_eq!(saved["identity_id"], "11111111-1111-4111-8111-111111111119");
     let requests = server.finish();
     assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0].path, "/api/v1/auth/refresh");
+    assert_eq!(requests[0].path, "/api/auth/refresh");
     assert_eq!(requests[1].headers["authorization"], "Bearer jwt.recovered.signature");
 }
 
@@ -1175,7 +1175,7 @@ fn failed_refresh_is_never_replayed_by_a_later_invocation() {
     let backend = server.base_url.clone();
     let requests = server.finish();
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].path, "/api/v1/auth/refresh");
+    assert_eq!(requests[0].path, "/api/auth/refresh");
     let saved: Value = serde_json::from_slice(&fs::read(partition_state(&home, &backend)).unwrap()).unwrap();
     assert!(saved.get("refresh_token").is_none());
 }
@@ -1197,7 +1197,7 @@ fn a_concurrent_login_during_refresh_never_rebinds_the_pending_command() {
     let worker = thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let request = read_request(&mut stream);
-        assert_eq!(request.path, "/api/v1/auth/refresh");
+        assert_eq!(request.path, "/api/auth/refresh");
         let path = partition_state(&worker_home, &worker_backend);
         let mut newer: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         newer["access_token"] = json!("jwt.accountB.signature");

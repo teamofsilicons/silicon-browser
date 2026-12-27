@@ -5,15 +5,18 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 #[cfg(test)]
 use axum::body::Body;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
-use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, MatchedPath, Path, Query, Request, State};
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -743,44 +746,46 @@ fn api_middleware(router: Router, origin: HeaderValue) -> Router {
         .layer(tower_http::sensitive_headers::SetSensitiveRequestHeadersLayer::new([AUTHORIZATION]))
 }
 
-const WEBSITE_SIGN_IN: &str = "/api/v1/auth/attempts";
+const WEBSITE_SIGN_IN: &str = "/api/auth/attempts";
 
 pub fn router(state: AppState) -> Router {
     Router::new()
+        .route("/health", get(metrics_health))
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
-        .route("/api/v1/openapi.json", get(openapi))
-        .route("/api/v1/accounts", get(accounts))
-        .route("/api/v1/auth/attempts", post(login::begin))
-        .route("/api/v1/auth/attempts/{attempt_id}/exchange", post(login::exchange))
-        .route("/api/v1/auth/exchange", post(exchange_auth))
-        .route("/api/v1/auth/refresh", post(refresh_auth))
-        .route("/api/v1/me", get(me))
-        .route("/api/v1/services", get(services))
-        .route("/api/v1/proxy-locations", get(proxy_locations))
-        .route("/api/v1/profiles", get(list_profiles).post(create_profile))
-        .route("/api/v1/profiles/{profile_id}", get(get_profile).patch(update_profile))
-        .route("/api/v1/profiles/{profile_id}/end", post(end_profile))
-        .route("/api/v1/sessions", get(list_sessions).post(create_session))
-        .route("/api/v1/sessions/{session_id}", get(get_session))
-        .route("/api/v1/sessions/{session_id}/end", post(end_session))
-        .route("/api/v1/sessions/{session_id}/live", post(live_session))
-        .route("/api/v1/sessions/{session_id}/live/redeem", post(redeem_live_session))
-        .route("/api/v1/sessions/{session_id}/logs", get(retired_command_history))
-        .route("/api/v1/sessions/{session_id}/commands", post(retired_command_history))
-        .route("/api/v1/sessions/{session_id}/connection", get(session_connection))
-        .route("/api/v1/recordings", get(list_recordings))
-        .route("/api/v1/recordings/{session_id}", get(get_recording))
-        .route("/api/v1/recordings/{session_id}/request", post(recording_storage::request_recording))
-        .route("/api/v1/recordings/{session_id}/trash", post(trash_recording))
-        .route("/api/v1/usage/limits", get(usage_limits::get_usage_limits))
-        .route("/api/v1/usage", get(list_usage))
-        .route("/api/v1/usage/{session_id}", get(get_usage))
-        .route("/api/v1/search", post(search))
-        .route("/api/v1/fetch", post(long_fetch::fetch))
+        .route("/api/openapi.json", get(openapi))
+        .route("/api/accounts", get(accounts))
+        .route("/api/auth/attempts", post(login::begin))
+        .route("/api/auth/attempts/{attempt_id}/exchange", post(login::exchange))
+        .route("/api/auth/exchange", post(exchange_auth))
+        .route("/api/auth/refresh", post(refresh_auth))
+        .route("/api/me", get(me))
+        .route("/api/services", get(services))
+        .route("/api/proxy-locations", get(proxy_locations))
+        .route("/api/profiles", get(list_profiles).post(create_profile))
+        .route("/api/profiles/{profile_id}", get(get_profile).patch(update_profile))
+        .route("/api/profiles/{profile_id}/end", post(end_profile))
+        .route("/api/sessions", get(list_sessions).post(create_session))
+        .route("/api/sessions/{session_id}", get(get_session))
+        .route("/api/sessions/{session_id}/end", post(end_session))
+        .route("/api/sessions/{session_id}/live", post(live_session))
+        .route("/api/sessions/{session_id}/live/redeem", post(redeem_live_session))
+        .route("/api/sessions/{session_id}/logs", get(retired_command_history))
+        .route("/api/sessions/{session_id}/commands", post(retired_command_history))
+        .route("/api/sessions/{session_id}/connection", get(session_connection))
+        .route("/api/recordings", get(list_recordings))
+        .route("/api/recordings/{session_id}", get(get_recording))
+        .route("/api/recordings/{session_id}/request", post(recording_storage::request_recording))
+        .route("/api/recordings/{session_id}/trash", post(trash_recording))
+        .route("/api/usage/limits", get(usage_limits::get_usage_limits))
+        .route("/api/usage", get(list_usage))
+        .route("/api/usage/{session_id}", get(get_usage))
+        .route("/api/search", post(search))
+        .route("/api/fetch", post(long_fetch::fetch))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY))
+        .layer(axum::middleware::from_fn(count_health_requests))
         .with_state(state)
 }
 
@@ -843,6 +848,86 @@ async fn resolve_identity(state: &AppState, principal: &PrincipalIdentity) -> Re
         tags: Vec::new(),
         verified_aliases: Vec::new(),
     })
+}
+
+struct HealthMetrics {
+    started: Instant,
+    requests_total: AtomicU64,
+    requests_by_endpoint: Mutex<BTreeMap<String, u64>>,
+}
+static HEALTH_METRICS: OnceLock<HealthMetrics> = OnceLock::new();
+fn health_metrics() -> &'static HealthMetrics {
+    HEALTH_METRICS.get_or_init(|| HealthMetrics {
+        started: Instant::now(),
+        requests_total: AtomicU64::new(0),
+        requests_by_endpoint: Mutex::new(BTreeMap::new()),
+    })
+}
+fn record_health_request(endpoint: String) {
+    let metrics = health_metrics();
+    metrics.requests_total.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut counts) = metrics.requests_by_endpoint.lock() {
+        *counts.entry(endpoint).or_default() += 1;
+    }
+}
+
+fn countable_health_path(path: &str) -> bool {
+    !matches!(path, "/health" | "/healthz" | "/readyz")
+}
+
+async fn count_health_requests(req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_owned();
+    let method = req.method().to_string();
+    let endpoint =
+        req.extensions().get::<MatchedPath>().map(|route| route.as_str().to_owned()).unwrap_or_else(|| path.clone());
+    let response = next.run(req).await;
+    if countable_health_path(&path) {
+        record_health_request(format!("{method} {endpoint}"));
+    }
+    response
+}
+
+fn proc_bytes(file: &str, key: &str) -> Option<u64> {
+    std::fs::read_to_string(file).ok()?.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if name.trim() != key {
+            return None;
+        }
+        value.split_whitespace().next()?.parse::<u64>().ok().map(|n| n * 1024)
+    })
+}
+fn resource_memory() -> (Option<u64>, Option<u64>) {
+    (proc_bytes("/proc/self/status", "VmRSS"), proc_bytes("/proc/meminfo", "MemTotal"))
+}
+fn resource_storage() -> (Option<u64>, Option<u64>) {
+    let Ok(output) = std::process::Command::new("df").args(["-kP", "/"]).output() else { return (None, None) };
+    let Some(line) = String::from_utf8_lossy(&output.stdout).lines().nth(1).map(str::to_owned) else {
+        return (None, None);
+    };
+    let fields: Vec<_> = line.split_whitespace().collect();
+    if fields.len() < 3 {
+        return (None, None);
+    }
+    let total = fields[1].parse::<u64>().ok().map(|n| n * 1024);
+    let used = fields[2].parse::<u64>().ok().map(|n| n * 1024);
+    (used, total)
+}
+
+async fn metrics_health() -> impl IntoResponse {
+    let metrics = health_metrics();
+    let (memory_used, memory_total) = resource_memory();
+    let (storage_used, storage_total) = resource_storage();
+    let counts = metrics.requests_by_endpoint.lock().map(|v| v.clone()).unwrap_or_default();
+    Json(serde_json::json!({
+        "status": "ok",
+        "service": "silicon-browser",
+        "uptime_seconds": metrics.started.elapsed().as_secs(),
+        "memory": { "used_bytes": memory_used, "total_bytes": memory_total },
+        "storage": { "used_bytes": storage_used, "total_bytes": storage_total },
+        "requests_total": metrics.requests_total.load(Ordering::Relaxed),
+        "requests_by_endpoint": counts,
+        "process": { "pid": std::process::id() },
+    }))
 }
 
 async fn health() -> impl IntoResponse {
@@ -2629,6 +2714,14 @@ mod tests {
     use crate::auth::FakeIdentityProvider;
     use crate::providers::{ProviderProfile, ProviderResult, SearchProvider};
 
+    #[test]
+    fn health_probes_do_not_count_as_api_requests() {
+        for path in ["/health", "/healthz", "/readyz"] {
+            assert!(!countable_health_path(path), "probe path was counted: {path}");
+        }
+        assert!(countable_health_path("/api/me"));
+    }
+
     #[derive(Default)]
     struct FakeBrowser {
         state: StdMutex<FakeBrowserState>,
@@ -3103,7 +3196,7 @@ mod tests {
         let response = app
             .oneshot(
                 Request::builder()
-                    .uri("/api/v1/me")
+                    .uri("/api/me")
                     .header("origin", "https://browser.example")
                     .header(AUTHORIZATION, "Bearer oat_expired")
                     .header("x-org-id", "browser")
@@ -3129,7 +3222,7 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .method("OPTIONS")
-                        .uri("/api/v1/profiles")
+                        .uri("/api/profiles")
                         .header("origin", "https://browser.example")
                         .header("access-control-request-method", method)
                         .header("access-control-request-headers", "authorization,content-type,x-org-id")
@@ -3156,7 +3249,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("OPTIONS")
-                    .uri("/api/v1/profiles")
+                    .uri("/api/profiles")
                     .header("origin", "https://untrusted.example")
                     .header("access-control-request-method", "DELETE")
                     .header("access-control-request-headers", "x-untrusted")
@@ -3179,7 +3272,7 @@ mod tests {
             assert!(serde_json::from_slice::<Value>(&body).unwrap()["error"].is_object());
         }
         assert_eq!(request(&app, "GET", "/healthz", None, None).await.0, StatusCode::OK);
-        assert_eq!(request(&app, "GET", "/api/v1/me", Some(("oat_owner", "browser")), None).await.0, StatusCode::OK);
+        assert_eq!(request(&app, "GET", "/api/me", Some(("oat_owner", "browser")), None).await.0, StatusCode::OK);
     }
 
     #[test]
@@ -3297,7 +3390,7 @@ mod tests {
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
         let fixture = fixture().await;
         let (status, _, body) =
-            request(&fixture.app, "POST", "/api/v1/auth/attempts", None, Some(json!({"identity_kind":"carbon"}))).await;
+            request(&fixture.app, "POST", "/api/auth/attempts", None, Some(json!({"identity_kind":"carbon"}))).await;
         assert_eq!(status, StatusCode::OK);
         let attempt = data(&body);
         let id = attempt["attempt_id"].as_str().unwrap();
@@ -3328,7 +3421,7 @@ mod tests {
                 scope: "profile".into(),
             },
         );
-        let path = format!("/api/v1/auth/attempts/{id}/exchange");
+        let path = format!("/api/auth/attempts/{id}/exchange");
         let payload = json!({"state":nonce,"code":"sac_once"});
         assert_eq!(
             request(&fixture.app, "POST", &path, None, Some(json!({"state":"wrong","code":"sac_once"}))).await.0,
@@ -3341,9 +3434,7 @@ mod tests {
         assert_eq!(data(&body)["org"], json!({"id":"browser","name":"Browser"}));
         assert_eq!(request(&fixture.app, "POST", &path, None, Some(payload)).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(
-            request(&fixture.app, "POST", "/api/v1/auth/attempts", None, Some(json!({"identity_kind":"silicon"})))
-                .await
-                .0,
+            request(&fixture.app, "POST", "/api/auth/attempts", None, Some(json!({"identity_kind":"silicon"}))).await.0,
             StatusCode::BAD_REQUEST
         );
     }
@@ -3357,10 +3448,10 @@ mod tests {
         );
         let payload = json!({"short_lived_token":"slt_uncertain"});
         assert_eq!(
-            request(&fixture.app, "POST", "/api/v1/auth/exchange", None, Some(payload.clone())).await.0,
+            request(&fixture.app, "POST", "/api/auth/exchange", None, Some(payload.clone())).await.0,
             StatusCode::SERVICE_UNAVAILABLE
         );
-        let (status, _, body) = request(&fixture.app, "POST", "/api/v1/auth/exchange", None, Some(payload)).await;
+        let (status, _, body) = request(&fixture.app, "POST", "/api/auth/exchange", None, Some(payload)).await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(
             serde_json::from_slice::<Value>(&body).unwrap()["error"]["code"],
@@ -3372,11 +3463,11 @@ mod tests {
         );
         let refresh = json!({"refresh_token":"sar_uncertain","org_id":"browser"});
         assert_eq!(
-            request(&fixture.app, "POST", "/api/v1/auth/refresh", None, Some(refresh.clone())).await.0,
+            request(&fixture.app, "POST", "/api/auth/refresh", None, Some(refresh.clone())).await.0,
             StatusCode::SERVICE_UNAVAILABLE
         );
         assert_eq!(
-            request(&fixture.app, "POST", "/api/v1/auth/refresh", None, Some(refresh)).await.0,
+            request(&fixture.app, "POST", "/api/auth/refresh", None, Some(refresh)).await.0,
             StatusCode::CONFLICT
         );
     }
@@ -3392,11 +3483,11 @@ mod tests {
             .await
             .unwrap();
         let (status, headers, _) =
-            request(&fixture.app, "GET", "/api/v1/sessions", Some(("old-token", "browser")), None).await;
+            request(&fixture.app, "GET", "/api/sessions", Some(("old-token", "browser")), None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert_eq!(headers.get("x-sb-auth-rejected").unwrap(), "1");
         assert_eq!(
-            request(&fixture.app, "GET", "/api/v1/sessions", Some(("fresh-token", "browser")), None).await.0,
+            request(&fixture.app, "GET", "/api/sessions", Some(("fresh-token", "browser")), None).await.0,
             StatusCode::OK
         );
         assert!(resolve_account_selector(&fixture.state, "Ab1").await.is_err());
@@ -3422,9 +3513,9 @@ mod tests {
                     fixture.identity.allow_exchange(&token, exchanged);
                 }
                 let (path, field) = if refresh {
-                    ("/api/v1/auth/refresh", "refresh_token")
+                    ("/api/auth/refresh", "refresh_token")
                 } else {
-                    ("/api/v1/auth/exchange", "short_lived_token")
+                    ("/api/auth/exchange", "short_lived_token")
                 };
                 let mut payload = json!({field:token});
                 if variant == 1 {
@@ -3442,7 +3533,7 @@ mod tests {
         }
         let payload = json!({"short_lived_token":"slt_wrong_partition","org_id":"other"});
         assert_eq!(
-            request(&fixture.app, "POST", "/api/v1/auth/exchange", None, Some(payload)).await.0,
+            request(&fixture.app, "POST", "/api/auth/exchange", None, Some(payload)).await.0,
             StatusCode::FORBIDDEN
         );
         let claimed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts_token_operations")
@@ -3451,8 +3542,8 @@ mod tests {
             .unwrap();
         assert_eq!(claimed, 6, "invalid legacy input must not consume credentials");
         for (path, body) in [
-            ("/api/v1/auth/exchange", json!({"short_lived_token":"slt_invalid_version","contract_version":1})),
-            ("/api/v1/auth/refresh", json!({"refresh_token":"sar_invalid_version","contract_version":3})),
+            ("/api/auth/exchange", json!({"short_lived_token":"slt_invalid_version","contract_version":1})),
+            ("/api/auth/refresh", json!({"refresh_token":"sar_invalid_version","contract_version":3})),
         ] {
             assert_eq!(request(&fixture.app, "POST", path, None, Some(body)).await.0, StatusCode::BAD_REQUEST);
         }
@@ -3469,7 +3560,7 @@ mod tests {
     async fn hosted_login_v2_response_omits_organization() {
         let fixture = fixture().await;
         let (_, _, body) =
-            request(&fixture.app, "POST", "/api/v1/auth/attempts", None, Some(json!({"identity_kind":"carbon"}))).await;
+            request(&fixture.app, "POST", "/api/auth/attempts", None, Some(json!({"identity_kind":"carbon"}))).await;
         let attempt = data(&body);
         fixture.identity.allow_exchange(
             "sac_v2",
@@ -3480,7 +3571,7 @@ mod tests {
                 scope: "profile".into(),
             },
         );
-        let path = format!("/api/v1/auth/attempts/{}/exchange", attempt["attempt_id"].as_str().unwrap());
+        let path = format!("/api/auth/attempts/{}/exchange", attempt["attempt_id"].as_str().unwrap());
         let (status, _, body) = request(
             &fixture.app,
             "POST",
@@ -3499,7 +3590,7 @@ mod tests {
         let (status, _, _body) = request(
             &fixture.app,
             "POST",
-            "/api/v1/auth/exchange",
+            "/api/auth/exchange",
             None,
             Some(json!({"short_lived_token":"slt_single_use"})),
         )
@@ -3514,7 +3605,7 @@ mod tests {
         let (status, _, body) = request(
             &fixture.app,
             "POST",
-            "/api/v1/auth/exchange",
+            "/api/auth/exchange",
             None,
             Some(json!({"short_lived_token":"slt_single_use"})),
         )
@@ -3560,7 +3651,7 @@ mod tests {
         let (status, headers, body) = request(
             &fixture.app,
             "POST",
-            "/api/v1/auth/exchange",
+            "/api/auth/exchange",
             None,
             Some(json!({"short_lived_token":"slt_single_use","org_id":"browser"})),
         )
@@ -3576,8 +3667,7 @@ mod tests {
         let mut later = exchanged_principal;
         later.public_id = Some("si:renamed-owner".into());
         fixture.identity.allow_identity("oat_projected", later);
-        let (status, _, body) =
-            request(&fixture.app, "GET", "/api/v1/me", Some(("oat_projected", "browser")), None).await;
+        let (status, _, body) = request(&fixture.app, "GET", "/api/me", Some(("oat_projected", "browser")), None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(data(&body)["id"], "K1E");
         assert_eq!(data(&body)["name"], "si:renamed-owner");
@@ -3597,7 +3687,7 @@ mod tests {
         let (status, _, _) = request(
             &fixture.app,
             "POST",
-            "/api/v1/profiles",
+            "/api/profiles",
             Some(("oat_owner", "browser")),
             Some(json!({"name":"Tag protected","location":"in","access":["growth"]})),
         )
@@ -3607,7 +3697,7 @@ mod tests {
         viewer.tags = Some(vec!["growth".into()]);
         fixture.identity.allow_identity("oat_tagged", viewer);
         let (status, _, body) =
-            request(&fixture.app, "GET", "/api/v1/profiles", Some(("oat_tagged", "browser")), None).await;
+            request(&fixture.app, "GET", "/api/profiles", Some(("oat_tagged", "browser")), None).await;
         assert_eq!(status, StatusCode::OK);
         assert!(data(&body).as_array().unwrap().is_empty());
     }
@@ -3615,7 +3705,7 @@ mod tests {
     #[tokio::test]
     async fn scoped_routes_require_bearer_without_an_organization_header() {
         let fixture = fixture().await;
-        let (status, headers, body) = request(&fixture.app, "GET", "/api/v1/profiles", None, None).await;
+        let (status, headers, body) = request(&fixture.app, "GET", "/api/profiles", None, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert!(headers.contains_key("x-request-id"));
         let error: Value = serde_json::from_slice(&body).unwrap();
@@ -3626,7 +3716,7 @@ mod tests {
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/api/v1/profiles")
+                    .uri("/api/profiles")
                     .header(AUTHORIZATION, "Bearer oat_owner")
                     .body(Body::empty())
                     .unwrap(),
@@ -3643,7 +3733,7 @@ mod tests {
         let (status, _, body) = request(
             &fixture.app,
             "POST",
-            "/api/v1/profiles",
+            "/api/profiles",
             auth,
             Some(json!({"name":"Unsupported","location":"zz","access":[]})),
         )
@@ -3655,7 +3745,7 @@ mod tests {
         let (status, _, _) = request(
             &fixture.app,
             "POST",
-            "/api/v1/sessions",
+            "/api/sessions",
             auth,
             Some(json!({
                 "profile_id":"missing-profile",
@@ -3666,7 +3756,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        let (status, _, body) = request(&fixture.app, "GET", "/api/v1/sessions", auth, None).await;
+        let (status, _, body) = request(&fixture.app, "GET", "/api/sessions", auth, None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(data(&body), json!([]));
     }
@@ -3680,7 +3770,7 @@ mod tests {
         let (status, _, body) = request(
             &fixture.app,
             "POST",
-            "/api/v1/profiles",
+            "/api/profiles",
             auth,
             Some(json!({"name":"Missing correlation","location":"in","access":[]})),
         )
@@ -3692,7 +3782,7 @@ mod tests {
         let (status, _, body) = request(
             &fixture.app,
             "POST",
-            "/api/v1/profiles",
+            "/api/profiles",
             auth,
             Some(json!({"name":"Wrong correlation","location":"in","access":[]})),
         )
@@ -3701,7 +3791,7 @@ mod tests {
         assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["error"]["code"], "provider_failure");
 
         assert!(fixture.store.provisioning_profiles().await.unwrap().is_empty());
-        let (status, _, body) = request(&fixture.app, "GET", "/api/v1/profiles", auth, None).await;
+        let (status, _, body) = request(&fixture.app, "GET", "/api/profiles", auth, None).await;
         assert_eq!(status, StatusCode::OK);
         let profiles: Vec<Profile> = serde_json::from_value(data(&body)).unwrap();
         assert_eq!(profiles.len(), 2);
@@ -3715,7 +3805,7 @@ mod tests {
         let (status, _, body) = request(
             &fixture.app,
             "POST",
-            "/api/v1/profiles",
+            "/api/profiles",
             auth,
             Some(json!({"name":"Original","location":"in","access":[]})),
         )
@@ -3727,7 +3817,7 @@ mod tests {
         let (status, _, body) = request(
             &fixture.app,
             "PATCH",
-            &format!("/api/v1/profiles/{}", profile.id),
+            &format!("/api/profiles/{}", profile.id),
             auth,
             Some(json!({"name":"Wrong resource"})),
         )
@@ -3738,7 +3828,7 @@ mod tests {
         let (status, _, body) = request(
             &fixture.app,
             "PATCH",
-            &format!("/api/v1/profiles/{}", profile.id),
+            &format!("/api/profiles/{}", profile.id),
             auth,
             Some(json!({"name":"Missing correlation"})),
         )
@@ -3746,7 +3836,7 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_GATEWAY, "{}", String::from_utf8_lossy(&body));
 
         let (status, _, body) =
-            request(&fixture.app, "GET", &format!("/api/v1/profiles/{}", profile.id), auth, None).await;
+            request(&fixture.app, "GET", &format!("/api/profiles/{}", profile.id), auth, None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(data(&body)["name"], "Original");
     }
@@ -3974,7 +4064,7 @@ mod tests {
         let (status, _, body) = request(
             &fixture.app,
             "POST",
-            "/api/v1/sessions",
+            "/api/sessions",
             auth,
             Some(json!({
                 "incognito": true,
@@ -3992,7 +4082,7 @@ mod tests {
         let (status, _, body) = request(
             &fixture.app,
             "POST",
-            &format!("/api/v1/sessions/{}/end", session.id),
+            &format!("/api/sessions/{}/end", session.id),
             auth,
             Some(json!({"note":"done"})),
         )
@@ -4278,7 +4368,7 @@ mod tests {
         let (status, _, body) = request(
             &fixture.app,
             "POST",
-            "/api/v1/profiles",
+            "/api/profiles",
             auth,
             Some(json!({"name":"First","location":"in","access":[]})),
         )
@@ -4291,7 +4381,7 @@ mod tests {
         let (status, _, body) = request(
             &fixture.app,
             "POST",
-            "/api/v1/profiles",
+            "/api/profiles",
             auth,
             Some(json!({"name":"Retained","location":"in","access":[]})),
         )
@@ -4388,7 +4478,7 @@ mod tests {
         let (status, _, body) = request(
             &fixture.app,
             "POST",
-            "/api/v1/profiles",
+            "/api/profiles",
             auth,
             Some(json!({"name":"Primary","location":"in","access":[]})),
         )
@@ -4401,7 +4491,7 @@ mod tests {
         let (status, _, body) = request(
             &fixture.app,
             "POST",
-            "/api/v1/sessions",
+            "/api/sessions",
             auth,
             Some(json!({
                 "profile_id": profile.id,
@@ -4425,8 +4515,7 @@ mod tests {
             active.browser_cost = "1.0000000000004".into();
         }
 
-        let (status, _, _) =
-            request(&fixture.app, "GET", &format!("/api/v1/sessions/{}", session.id), auth, None).await;
+        let (status, _, _) = request(&fixture.app, "GET", &format!("/api/sessions/{}", session.id), auth, None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(fixture.browser.state.lock().unwrap().get_calls, 1);
 
@@ -4436,8 +4525,7 @@ mod tests {
         assert_eq!(active_usage.cost.proxy_unclassified.micros, 200_000);
 
         let (status, _, body) =
-            request(&fixture.app, "POST", &format!("/api/v1/sessions/{}/live", session.id), auth, Some(Value::Null))
-                .await;
+            request(&fixture.app, "POST", &format!("/api/sessions/{}/live", session.id), auth, Some(Value::Null)).await;
         assert_eq!(status, StatusCode::OK);
         let public_live = data(&body)["url"].as_str().unwrap().to_owned();
         assert!(public_live.starts_with(&format!("https://browser.example/sessions/{}/live#grant=", session.id)));
@@ -4451,7 +4539,7 @@ mod tests {
         let (status, headers, body) = request(
             &fixture.app,
             "POST",
-            &format!("/api/v1/sessions/{}/live/redeem", session.id),
+            &format!("/api/sessions/{}/live/redeem", session.id),
             Some(("oat_viewer", "browser")),
             Some(json!({"grant":grant})),
         )
@@ -4475,7 +4563,7 @@ mod tests {
         let (status, _, body) = request(
             &fixture.app,
             "POST",
-            &format!("/api/v1/sessions/{}/end", session.id),
+            &format!("/api/sessions/{}/end", session.id),
             auth,
             Some(json!({"note":"done"})),
         )
@@ -4486,14 +4574,13 @@ mod tests {
         assert_eq!(fixture.browser.state.lock().unwrap().get_calls, 2);
 
         let (status, _, body) =
-            request(&fixture.app, "GET", &format!("/api/v1/recordings/{}", session.id), auth, None).await;
+            request(&fixture.app, "GET", &format!("/api/recordings/{}", session.id), auth, None).await;
         assert_eq!(status, StatusCode::OK);
         let recording: Recording = serde_json::from_value(data(&body)).unwrap();
         assert_eq!(recording.status, silicon_browser_shared::RecordingStatus::Available);
         assert!(recording.briefcase_link.is_some());
 
-        let (status, _, body) =
-            request(&fixture.app, "GET", &format!("/api/v1/usage/{}", session.id), auth, None).await;
+        let (status, _, body) = request(&fixture.app, "GET", &format!("/api/usage/{}", session.id), auth, None).await;
         assert_eq!(status, StatusCode::OK);
         let usage: Usage = serde_json::from_value(data(&body)).unwrap();
         assert_eq!(usage.proxy_bytes_in, 0);
@@ -4503,14 +4590,14 @@ mod tests {
         assert_eq!(usage.cost.proxy_unclassified.micros, 100_000);
         assert_eq!(usage.cost.total.micros, 433_334);
 
-        let (status, _, _) = request(&fixture.app, "GET", "/api/v1/usage/org", auth, None).await;
+        let (status, _, _) = request(&fixture.app, "GET", "/api/usage/org", auth, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
     async fn retired_organization_routes_are_absent() {
         let fixture = fixture().await;
-        for path in ["/api/v1/orgs", "/api/v1/usage/org"] {
+        for path in ["/api/orgs", "/api/usage/org"] {
             assert_eq!(
                 request(&fixture.app, "GET", path, Some(("oat_owner", "browser")), None).await.0,
                 StatusCode::NOT_FOUND
@@ -4524,7 +4611,7 @@ mod tests {
         let (status, _, body) = request(
             &fixture.app,
             "POST",
-            "/api/v1/search",
+            "/api/search",
             Some(("oat_owner", "browser")),
             Some(json!({"query":"browser testing","type":"web","page":0})),
         )
@@ -4534,7 +4621,7 @@ mod tests {
         let (status, _, _) = request(
             &fixture.app,
             "POST",
-            "/api/v1/fetch",
+            "/api/fetch",
             Some(("oat_owner", "browser")),
             Some(json!({"urls":["https://example.test"]})),
         )
@@ -4595,7 +4682,7 @@ mod tests {
             let (status, _, _) = request(
                 &fixture.app,
                 "POST",
-                &format!("/api/v1/sessions/{}/end", reserved.id),
+                &format!("/api/sessions/{}/end", reserved.id),
                 Some(("oat_owner", "browser")),
                 Some(json!({"note":"retry"})),
             )
@@ -4613,7 +4700,7 @@ mod tests {
     async fn incognito_terminal_usage_keeps_provider_proxy_bytes_and_cost() {
         let fixture = fixture().await;
         let auth = Some(("oat_owner", "browser"));
-        let (status, _, body) = request(&fixture.app, "POST", "/api/v1/sessions", auth,
+        let (status, _, body) = request(&fixture.app, "POST", "/api/sessions", auth,
             Some(json!({"incognito":true,"name":"Metering discrepancy","description":"preserve reported counters","ttl":"15m"}))).await;
         assert_eq!(status, StatusCode::OK);
         let session: Session = serde_json::from_value(data(&body)).unwrap();
@@ -4625,14 +4712,13 @@ mod tests {
         let (status, _, _) = request(
             &fixture.app,
             "POST",
-            &format!("/api/v1/sessions/{}/end", session.id),
+            &format!("/api/sessions/{}/end", session.id),
             auth,
             Some(json!({"note":"done"})),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        let (status, _, body) =
-            request(&fixture.app, "GET", &format!("/api/v1/usage/{}", session.id), auth, None).await;
+        let (status, _, body) = request(&fixture.app, "GET", &format!("/api/usage/{}", session.id), auth, None).await;
         assert_eq!(status, StatusCode::OK);
         let usage = data(&body);
         assert_eq!(usage["proxy_bytes_in"], 0);
@@ -4681,7 +4767,7 @@ mod tests {
         let (status, _, body) = request(
             &fixture.app,
             "POST",
-            "/api/v1/profiles",
+            "/api/profiles",
             Some(("oat_owner", "browser")),
             Some(json!({"name":"Recovered","location":"in","access":[]})),
         )
@@ -4698,7 +4784,7 @@ mod tests {
         let (status, _, body) = request(
             &fixture.app,
             "POST",
-            "/api/v1/sessions",
+            "/api/sessions",
             Some(("oat_owner", "browser")),
             Some(json!({
                 "profile_id":profile.id,
@@ -4721,7 +4807,7 @@ mod tests {
         let (status, _, body) = request(
             &fixture.app,
             "POST",
-            "/api/v1/sessions",
+            "/api/sessions",
             Some(("oat_owner", "browser")),
             Some(json!({
                 "profile_id":profile.id,

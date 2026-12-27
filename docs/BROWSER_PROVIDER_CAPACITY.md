@@ -26,7 +26,7 @@ The observed account limit of three is the current deployment constraint, irresp
 
 ## Current capacity API
 
-Authenticated clients can read `GET /api/v1/usage/limits` with their ordinary bearer token and `X-Org-ID`. The shared `UsageLimits` response is wrapped in the standard success envelope:
+Authenticated clients can read `GET /api/usage/limits` with their ordinary bearer token and `X-Org-ID`. The shared `UsageLimits` response is wrapped in the standard success envelope:
 
 ```json
 {

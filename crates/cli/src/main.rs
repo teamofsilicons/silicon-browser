@@ -1573,7 +1573,7 @@ mod tests {
     impl Transport for SetupMeTransport {
         fn send(&self, request: Request) -> Result<Response, silicon_browser::Error> {
             let allowed =
-                request.bearer.as_deref() == Some("jwt.allowed.signature") && request.url.ends_with("/api/v1/me");
+                request.bearer.as_deref() == Some("jwt.allowed.signature") && request.url.ends_with("/api/me");
             self.0.lock().unwrap().push(request);
             if allowed {
                 Ok(Response {
@@ -1613,7 +1613,7 @@ mod tests {
         .unwrap();
         let request = silicon_browser::Request {
             method: silicon_browser::Method::Post,
-            url: "http://127.0.0.1:1/api/v1/sessions".into(),
+            url: "http://127.0.0.1:1/api/sessions".into(),
             bearer: Some("jwt.old_principal.signature".into()),
             body: None,
             idempotency_key: None,
@@ -1637,7 +1637,7 @@ mod tests {
         .unwrap();
         let request = silicon_browser::Request {
             method: silicon_browser::Method::Get,
-            url: "http://127.0.0.1:1/api/v1/profiles".into(),
+            url: "http://127.0.0.1:1/api/profiles".into(),
             bearer: Some("jwt.old.signature".into()),
             body: None,
             idempotency_key: None,

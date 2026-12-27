@@ -286,10 +286,10 @@ fn operations(schemas: &mut Schemas) -> Vec<Operation> {
     }
     vec![
         // Sign-in -----------------------------------------------------------------------------
-        operation!("get" "/api/v1/accounts" "getAccountsApp" "Account" Kind::Public,
+        operation!("get" "/api/accounts" "getAccountsApp" "Account" Kind::Public,
             "Find the Accounts app", "The Silicon Accounts app whose tokens this API accepts.",
             returns AccountsInfo => AccountsInfo { app_id: "browser".into() }, errors &[]),
-        operation!("post" "/api/v1/auth/exchange" "exchangeToken" "Account" Kind::Public,
+        operation!("post" "/api/auth/exchange" "exchangeToken" "Account" Kind::Public,
             "Sign in with a short-lived token",
             "For programs that run with their own account. `silicon-accounts login --app browser` prints the token. \
              It works once: after an uncertain answer ask for a new one. An interface does not need this, because \
@@ -297,7 +297,7 @@ fn operations(schemas: &mut Schemas) -> Vec<Operation> {
             raw token_body("short_lived_token", "slt_", "Printed by Silicon Accounts. Works once.") =>
                 json!({ "short_lived_token": "slt_…", "contract_version": 2 }),
             returns AuthSession => auth_session(), errors &[INVALID, JSON, REJECTED]),
-        operation!("post" "/api/v1/auth/refresh" "refreshToken" "Account" Kind::Public,
+        operation!("post" "/api/auth/refresh" "refreshToken" "Account" Kind::Public,
             "Renew an access token",
             "Each refresh token works once and the answer holds the next one. Save it before using it, and never \
              send the same one twice: Silicon Accounts may then end the whole sign-in. An interface renews through \
@@ -305,30 +305,30 @@ fn operations(schemas: &mut Schemas) -> Vec<Operation> {
             raw token_body("refresh_token", "sar_", "The newest one you have. Works once.") =>
                 json!({ "refresh_token": "sar_…", "contract_version": 2 }),
             returns AuthSession => auth_session(), errors &[INVALID, JSON, REJECTED]),
-        operation!("get" "/api/v1/me" "getMe" "Account" Kind::Plain,
+        operation!("get" "/api/me" "getMe" "Account" Kind::Plain,
             "Who am I?", "The account this token belongs to.",
             returns Identity => identity(), errors &[]),
-        operation!("get" "/api/v1/services" "listServices" "Account" Kind::Plain,
+        operation!("get" "/api/services" "listServices" "Account" Kind::Plain,
             "What is available?", "Hide what a server does not offer. `search` and `fetch` can be switched off.",
             returns Vec<String> => services(), errors &[]),
         // Profiles ----------------------------------------------------------------------------
-        operation!("get" "/api/v1/proxy-locations" "listLocations" "Profiles" Kind::Plain,
+        operation!("get" "/api/proxy-locations" "listLocations" "Profiles" Kind::Plain,
             "List locations", "Where a new profile's traffic can come from.",
             returns Vec<ProxyLocation> => vec![location()], errors &[]),
-        operation!("get" "/api/v1/profiles" "listProfiles" "Profiles" Kind::List(None),
+        operation!("get" "/api/profiles" "listProfiles" "Profiles" Kind::List(None),
             "List profiles", "Profiles this account owns or was given, newest first. Retired ones are included.",
             returns Vec<Profile> => vec![profile()], errors &[]),
-        operation!("post" "/api/v1/profiles" "createProfile" "Profiles" Kind::Create,
+        operation!("post" "/api/profiles" "createProfile" "Profiles" Kind::Create,
             "Create a profile",
             "Share it by naming accounts in `access`. An ID nobody has used Browser with yet waits as a pending \
              grant, and gives access once that account signs in.",
             body ProfileCreate => json!({ "name": "Finance inbox", "location": "de", "access": ["si:scout"] }),
             returns Profile => profile(),
             errors &[INVALID, JSON, RUNNING, REUSED, PROVIDER_LIMIT, PROVIDER, PROVIDER_DOWN]),
-        operation!("get" "/api/v1/profiles/{profile_id}" "getProfile" "Profiles" Kind::Plain,
+        operation!("get" "/api/profiles/{profile_id}" "getProfile" "Profiles" Kind::Plain,
             "Read a profile", "",
             returns Profile => profile(), errors &[NOT_FOUND]),
-        operation!("patch" "/api/v1/profiles/{profile_id}" "updateProfile" "Profiles" Kind::Plain,
+        operation!("patch" "/api/profiles/{profile_id}" "updateProfile" "Profiles" Kind::Plain,
             "Rename or share a profile",
             "Only the owner can. `access` replaces the whole list. Send back the `@` selectors you read for the \
              grants you want to keep, because a public ID may belong to someone else by now.",
@@ -336,7 +336,7 @@ fn operations(schemas: &mut Schemas) -> Vec<Operation> {
             returns Profile => profile(),
             errors &[INVALID, JSON, NOT_FOUND, (409, "profile_retired", "The profile is retired."), PROVIDER,
                      PROVIDER_DOWN]),
-        operation!("post" "/api/v1/profiles/{profile_id}/end" "endProfile" "Profiles" Kind::Plain,
+        operation!("post" "/api/profiles/{profile_id}/end" "endProfile" "Profiles" Kind::Plain,
             "Retire a profile",
             "Only the owner can, and not while a session uses it. It stays readable but never starts again.",
             body ProfileEnd => json!({ "note": "Replaced by the shared inbox" }),
@@ -345,10 +345,10 @@ fn operations(schemas: &mut Schemas) -> Vec<Operation> {
                 end_note: Some("Replaced by the shared inbox".into()), ..profile() },
             errors &[INVALID, JSON, NOT_FOUND, (409, "profile_busy", "A session is using it.")]),
         // Sessions ----------------------------------------------------------------------------
-        operation!("get" "/api/v1/sessions" "listSessions" "Sessions" Kind::List(Some(SESSION_FILTER)),
+        operation!("get" "/api/sessions" "listSessions" "Sessions" Kind::List(Some(SESSION_FILTER)),
             "List sessions", "Sessions this account took part in, or whose profile it may use. Newest first.",
             returns Vec<Session> => vec![session()], errors &[]),
-        operation!("post" "/api/v1/sessions" "createSession" "Sessions" Kind::Create,
+        operation!("post" "/api/sessions" "createSession" "Sessions" Kind::Create,
             "Start a browser",
             "Answers when the browser is running, usually after a second or two. Pages are asked for in English \
              wherever the browser is, unless you set `language`.",
@@ -359,16 +359,16 @@ fn operations(schemas: &mut Schemas) -> Vec<Operation> {
             errors &[INVALID, JSON, NOT_FOUND, RUNNING, REUSED, (409, "profile_retired", "The profile is retired."),
                      (409, "profile_busy", "Another session uses the profile. `details` holds `session_id`, \
                       `actor_id` and `expires_at`."), PROVIDER_LIMIT, PROVIDER, PROVIDER_DOWN]),
-        operation!("get" "/api/v1/sessions/{session_id}" "getSession" "Sessions" Kind::Plain,
+        operation!("get" "/api/sessions/{session_id}" "getSession" "Sessions" Kind::Plain,
             "Read a session", "Also brings its usage up to date. Poll this to notice when a session ends.",
             returns Session => session(), errors &[NOT_FOUND]),
-        operation!("post" "/api/v1/sessions/{session_id}/end" "endSession" "Sessions" Kind::Plain,
+        operation!("post" "/api/sessions/{session_id}/end" "endSession" "Sessions" Kind::Plain,
             "End a session",
             "Stops the browser and its cost, and frees the profile. Then the recording is prepared.",
             body SessionEnd => json!({ "note": "Saved 14 invoices" }),
             returns Session => ended_session(),
             errors &[INVALID, JSON, NOT_FOUND, STATE, PROVIDER, PROVIDER_DOWN, STOPPING]),
-        operation!("get" "/api/v1/sessions/{session_id}/connection" "getConnection" "Sessions" Kind::Plain,
+        operation!("get" "/api/sessions/{session_id}/connection" "getConnection" "Sessions" Kind::Plain,
             "Connect to the browser",
             "For Playwright, Puppeteer or any Chrome DevTools Protocol client. Commands go straight to the \
              browser and never through this API. The address is a password: keep it on your server.",
@@ -376,13 +376,13 @@ fn operations(schemas: &mut Schemas) -> Vec<Operation> {
                 session_id: SESSION.into(), principal_id: OWNER.into(),
                 cdp_url: "https://browser.example/…".into(), expires_at: at(9, 30) },
             errors &[NOT_FOUND, NOT_ACTIVE]),
-        operation!("post" "/api/v1/sessions/{session_id}/live" "createLiveLink" "Sessions" Kind::Plain,
+        operation!("post" "/api/sessions/{session_id}/live" "createLiveLink" "Sessions" Kind::Plain,
             "Make a link to watch",
             "A link to the Browser website for other people. It opens only for someone signed in, and stops with \
              the session. What follows `#grant=` can be redeemed for the view itself.",
             returns LiveLink => live(&format!("{BROWSER_URL}/sessions/{SESSION}/live#grant=…")),
             errors &[NOT_FOUND, NOT_ACTIVE]),
-        operation!("post" "/api/v1/sessions/{session_id}/live/redeem" "redeemLiveLink" "Sessions" Kind::Plain,
+        operation!("post" "/api/sessions/{session_id}/live/redeem" "redeemLiveLink" "Sessions" Kind::Plain,
             "Show the browser in your page",
             "Turns the grant into an address for an iframe, in which a person can watch and take over. The \
              account becomes a participant of the session. The address gives control: never log or store it.",
@@ -391,13 +391,13 @@ fn operations(schemas: &mut Schemas) -> Vec<Operation> {
             errors &[JSON, (400, "invalid_live_grant", "The grant is wrong or its session is over."), NOT_FOUND,
                      NOT_ACTIVE]),
         // Recordings --------------------------------------------------------------------------
-        operation!("get" "/api/v1/recordings" "listRecordings" "Recordings" Kind::List(Some(RECORDING_FILTER)),
+        operation!("get" "/api/recordings" "listRecordings" "Recordings" Kind::List(Some(RECORDING_FILTER)),
             "List recordings", "The videos of the sessions this account may see, newest first.",
             returns Vec<Recording> => vec![recording()], errors &[]),
-        operation!("get" "/api/v1/recordings/{session_id}" "getRecording" "Recordings" Kind::Plain,
+        operation!("get" "/api/recordings/{session_id}" "getRecording" "Recordings" Kind::Plain,
             "Read a recording", "Poll this after a session ends, until `status` is no longer `pending`.",
             returns Recording => recording(), errors &[NOT_FOUND]),
-        operation!("post" "/api/v1/recordings/{session_id}/request" "requestRecording" "Recordings" Kind::Plain,
+        operation!("post" "/api/recordings/{session_id}/request" "requestRecording" "Recordings" Kind::Plain,
             "Request an archived recording",
             "A day after its session, a video moves to an archive. This asks for it back, which takes up to 48 \
              hours. Read the recording until `storage` is `ready`: it can then be watched for a week. Asking \
@@ -406,24 +406,24 @@ fn operations(schemas: &mut Schemas) -> Vec<Operation> {
                 briefcase_link: None, storage: Some(RecordingStorage::Requested), ready_until: None,
                 requested_at: Some(at(11, 0)), ..recording() },
             errors &[NOT_FOUND, STATE, ARCHIVE]),
-        operation!("post" "/api/v1/recordings/{session_id}/trash" "trashRecording" "Recordings" Kind::Plain,
+        operation!("post" "/api/recordings/{session_id}/trash" "trashRecording" "Recordings" Kind::Plain,
             "Trash a recording", "Only the person who started the session can. It disappears for everyone.",
             returns Recording => Recording {
                 status: RecordingStatus::Trashed, briefcase_link: None, trashed_at: Some(at(11, 0)), ..recording() },
             errors &[NOT_FOUND, STATE]),
         // Usage -------------------------------------------------------------------------------
-        operation!("get" "/api/v1/usage" "listUsage" "Usage" Kind::List(Some(USAGE_FILTER)),
+        operation!("get" "/api/usage" "listUsage" "Usage" Kind::List(Some(USAGE_FILTER)),
             "List usage", "One entry for each session this account may see, newest first.",
             returns Vec<Usage> => vec![usage()], errors &[]),
-        operation!("get" "/api/v1/usage/{session_id}" "getUsage" "Usage" Kind::Plain,
+        operation!("get" "/api/usage/{session_id}" "getUsage" "Usage" Kind::Plain,
             "Read the usage of one session", "Brought up to date first while the session runs.",
             returns Usage => usage(), errors &[NOT_FOUND]),
-        operation!("get" "/api/v1/usage/limits" "getLimits" "Usage" Kind::Plain,
+        operation!("get" "/api/usage/limits" "getLimits" "Usage" Kind::Plain,
             "Read the shared limits", "How many browsers the service can run at once, checked at most once a minute.",
             returns UsageLimits => UsageLimits { concurrent_browser_limit: 250, rate_limit: None, checked_at: at(9, 0) },
             errors &[PROVIDER, PROVIDER_DOWN]),
         // Search and fetch --------------------------------------------------------------------
-        operation!("post" "/api/v1/search" "search" "Search and fetch" Kind::Plain,
+        operation!("post" "/api/search" "search" "Search and fetch" Kind::Plain,
             "Search the web", "Reading does not need a browser session. This is faster and costs less.",
             body SearchRequest => json!({ "query": "browser automation benchmarks", "language": "en" }),
             returns SearchResponse => SearchResponse {
@@ -432,7 +432,7 @@ fn operations(schemas: &mut Schemas) -> Vec<Operation> {
                     snippet: Some("We measured how long each one takes to…".into()), published_at: None }],
                 page: 0, queued_ms: 0 },
             errors &[INVALID, JSON, BAD_SEARCH, PROVIDER_LIMIT, UNSUPPORTED, PROVIDER, NO_DISCOVERY, QUEUE]),
-        operation!("post" "/api/v1/fetch" "fetch" "Search and fetch" Kind::Plain,
+        operation!("post" "/api/fetch" "fetch" "Search and fetch" Kind::Plain,
             "Read web pages",
             "Opens each page and returns its text, in the order you asked. Pages are read in groups of ten, so a \
              long list can take minutes: set your own timeout to match. An answer which takes longer than 15 seconds \

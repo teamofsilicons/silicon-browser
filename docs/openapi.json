@@ -1336,7 +1336,7 @@
   },
   "openapi": "3.1.0",
   "paths": {
-    "/api/v1/accounts": {
+    "/api/accounts": {
       "get": {
         "description": "The Silicon Accounts app whose tokens this API accepts.",
         "operationId": "getAccountsApp",
@@ -1389,7 +1389,7 @@
         ]
       }
     },
-    "/api/v1/auth/exchange": {
+    "/api/auth/exchange": {
       "post": {
         "description": "For programs that run with their own account. `silicon-accounts login --app browser` prints the token. It works once: after an uncertain answer ask for a new one. An interface does not need this, because Silicon Accounts already gave it an access token for `browser`.",
         "operationId": "exchangeToken",
@@ -1522,7 +1522,7 @@
         ]
       }
     },
-    "/api/v1/auth/refresh": {
+    "/api/auth/refresh": {
       "post": {
         "description": "Each refresh token works once and the answer holds the next one. Save it before using it, and never send the same one twice: Silicon Accounts may then end the whole sign-in. An interface renews through Silicon Accounts instead.",
         "operationId": "refreshToken",
@@ -1655,7 +1655,7 @@
         ]
       }
     },
-    "/api/v1/fetch": {
+    "/api/fetch": {
       "post": {
         "description": "Opens each page and returns its text, in the order you asked. Pages are read in groups of ten, so a long list can take minutes: set your own timeout to match. An answer which takes longer than 15 seconds begins with status 200 and then a space from time to time, which JSON ignores. From then on a failure is the `error` of the pages it concerns, so check `status` on each page.",
         "operationId": "fetch",
@@ -1848,7 +1848,7 @@
         ]
       }
     },
-    "/api/v1/me": {
+    "/api/me": {
       "get": {
         "description": "The account this token belongs to.",
         "operationId": "getMe",
@@ -1936,7 +1936,7 @@
         ]
       }
     },
-    "/api/v1/profiles": {
+    "/api/profiles": {
       "get": {
         "description": "Profiles this account owns or was given, newest first. Retired ones are included.",
         "operationId": "listProfiles",
@@ -2308,7 +2308,7 @@
         ]
       }
     },
-    "/api/v1/profiles/{profile_id}": {
+    "/api/profiles/{profile_id}": {
       "get": {
         "operationId": "getProfile",
         "parameters": [
@@ -2654,7 +2654,7 @@
         ]
       }
     },
-    "/api/v1/profiles/{profile_id}/end": {
+    "/api/profiles/{profile_id}/end": {
       "post": {
         "description": "Only the owner can, and not while a session uses it. It stays readable but never starts again.",
         "operationId": "endProfile",
@@ -2844,7 +2844,7 @@
         ]
       }
     },
-    "/api/v1/proxy-locations": {
+    "/api/proxy-locations": {
       "get": {
         "description": "Where a new profile's traffic can come from.",
         "operationId": "listLocations",
@@ -2937,7 +2937,7 @@
         ]
       }
     },
-    "/api/v1/recordings": {
+    "/api/recordings": {
       "get": {
         "description": "The videos of the sessions this account may see, newest first.",
         "operationId": "listRecordings",
@@ -3099,7 +3099,7 @@
         ]
       }
     },
-    "/api/v1/recordings/{session_id}": {
+    "/api/recordings/{session_id}": {
       "get": {
         "description": "Poll this after a session ends, until `status` is no longer `pending`.",
         "operationId": "getRecording",
@@ -3230,7 +3230,7 @@
         ]
       }
     },
-    "/api/v1/recordings/{session_id}/request": {
+    "/api/recordings/{session_id}/request": {
       "post": {
         "description": "A day after its session, a video moves to an archive. This asks for it back, which takes up to 48 hours. Read the recording until `storage` is `ready`: it can then be watched for a week. Asking again changes nothing.",
         "operationId": "requestRecording",
@@ -3377,7 +3377,7 @@
         ]
       }
     },
-    "/api/v1/recordings/{session_id}/trash": {
+    "/api/recordings/{session_id}/trash": {
       "post": {
         "description": "Only the person who started the session can. It disappears for everyone.",
         "operationId": "trashRecording",
@@ -3525,7 +3525,7 @@
         ]
       }
     },
-    "/api/v1/search": {
+    "/api/search": {
       "post": {
         "description": "Reading does not need a browser session. This is faster and costs less.",
         "operationId": "search",
@@ -3702,7 +3702,7 @@
         ]
       }
     },
-    "/api/v1/services": {
+    "/api/services": {
       "get": {
         "description": "Hide what a server does not offer. `search` and `fetch` can be switched off.",
         "operationId": "listServices",
@@ -3797,7 +3797,7 @@
         ]
       }
     },
-    "/api/v1/sessions": {
+    "/api/sessions": {
       "get": {
         "description": "Sessions this account took part in, or whose profile it may use. Newest first.",
         "operationId": "listSessions",
@@ -4235,7 +4235,7 @@
         ]
       }
     },
-    "/api/v1/sessions/{session_id}": {
+    "/api/sessions/{session_id}": {
       "get": {
         "description": "Also brings its usage up to date. Poll this to notice when a session ends.",
         "operationId": "getSession",
@@ -4396,7 +4396,7 @@
         ]
       }
     },
-    "/api/v1/sessions/{session_id}/connection": {
+    "/api/sessions/{session_id}/connection": {
       "get": {
         "description": "For Playwright, Puppeteer or any Chrome DevTools Protocol client. Commands go straight to the browser and never through this API. The address is a password: keep it on your server.",
         "operationId": "getConnection",
@@ -4530,7 +4530,7 @@
         ]
       }
     },
-    "/api/v1/sessions/{session_id}/end": {
+    "/api/sessions/{session_id}/end": {
       "post": {
         "description": "Stops the browser and its cost, and frees the profile. Then the recording is prepared.",
         "operationId": "endSession",
@@ -4757,7 +4757,7 @@
         ]
       }
     },
-    "/api/v1/sessions/{session_id}/live": {
+    "/api/sessions/{session_id}/live": {
       "post": {
         "description": "A link to the Browser website for other people. It opens only for someone signed in, and stops with the session. What follows `#grant=` can be redeemed for the view itself.",
         "operationId": "createLiveLink",
@@ -4890,7 +4890,7 @@
         ]
       }
     },
-    "/api/v1/sessions/{session_id}/live/redeem": {
+    "/api/sessions/{session_id}/live/redeem": {
       "post": {
         "description": "Turns the grant into an address for an iframe, in which a person can watch and take over. The account becomes a participant of the session. The address gives control: never log or store it.",
         "operationId": "redeemLiveLink",
@@ -5053,7 +5053,7 @@
         ]
       }
     },
-    "/api/v1/usage": {
+    "/api/usage": {
       "get": {
         "description": "One entry for each session this account may see, newest first.",
         "operationId": "listUsage",
@@ -5228,7 +5228,7 @@
         ]
       }
     },
-    "/api/v1/usage/limits": {
+    "/api/usage/limits": {
       "get": {
         "description": "How many browsers the service can run at once, checked at most once a minute.",
         "operationId": "getLimits",
@@ -5333,7 +5333,7 @@
         ]
       }
     },
-    "/api/v1/usage/{session_id}": {
+    "/api/usage/{session_id}": {
       "get": {
         "description": "Brought up to date first while the session runs.",
         "operationId": "getUsage",

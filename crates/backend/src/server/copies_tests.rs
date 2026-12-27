@@ -30,7 +30,7 @@ async fn end(fixture: &Fixture, session_id: &str) -> (StatusCode, Value) {
     let (status, _, body) = request(
         &fixture.app,
         "POST",
-        &format!("/api/v1/sessions/{session_id}/end"),
+        &format!("/api/sessions/{session_id}/end"),
         Some(("oat_owner", "browser")),
         Some(json!({ "note": "done" })),
     )
@@ -120,7 +120,7 @@ async fn one_profile_never_has_two_live_sessions() {
     let (status, _, body) = request(
         &one.app,
         "POST",
-        "/api/v1/profiles",
+        "/api/profiles",
         Some(("oat_owner", "browser")),
         Some(json!({ "name": "Shared", "location": "us" })),
     )
@@ -298,7 +298,7 @@ async fn readiness_follows_the_database_and_the_order_to_stop() {
 async fn running(fixture: &Fixture, name: &str) -> Session {
     let create = json!({ "name": name, "location": "us" });
     let (_, _, body) =
-        request(&fixture.app, "POST", "/api/v1/profiles", Some(("oat_owner", "browser")), Some(create)).await;
+        request(&fixture.app, "POST", "/api/profiles", Some(("oat_owner", "browser")), Some(create)).await;
     let wanted = SessionCreate {
         profile_id: Some(data(&body)["id"].as_str().unwrap().to_owned()),
         incognito: false,
@@ -393,7 +393,7 @@ async fn an_end_which_is_finished_after_the_time_was_over_keeps_its_note() {
 /// Start a session with a profile, and with a key which makes a retry safe.
 async fn start(app: Router, profile: String) -> (StatusCode, Value) {
     let wanted = json!({ "profile_id": profile, "name": "Cut off", "description": "A task", "ttl": "30m" });
-    let start = Request::post("/api/v1/sessions")
+    let start = Request::post("/api/sessions")
         .header(AUTHORIZATION, "Bearer oat_owner")
         .header(CONTENT_TYPE, "application/json")
         .header("idempotency-key", "one-start")
@@ -410,7 +410,7 @@ async fn slow_starts(browser_exists: bool) -> (Fixture, Fixture, String, Arc<Not
     let two = one.second_copy().await;
     let create = json!({ "name": "Shop", "location": "us" });
     let (_, _, body) =
-        request(&one.app, "POST", "/api/v1/profiles", Some(("oat_owner", "browser")), Some(create)).await;
+        request(&one.app, "POST", "/api/profiles", Some(("oat_owner", "browser")), Some(create)).await;
     let bell = Arc::new(Notify::new());
     {
         let mut provider = one.browser.state.lock().unwrap();
@@ -463,7 +463,7 @@ async fn a_start_whose_caller_hung_up_is_finished_all_the_same() {
     let wanted =
         json!({ "profile_id": profile, "name": "Cut off", "description": "A task", "ttl": "30m" }).to_string();
     let start = format!(
-        "POST /api/v1/sessions HTTP/1.1\r\nhost: browser.test\r\nauthorization: Bearer oat_owner\r\n\
+        "POST /api/sessions HTTP/1.1\r\nhost: browser.test\r\nauthorization: Bearer oat_owner\r\n\
          content-type: application/json\r\ncontent-length: {}\r\n\r\n{wanted}",
         wanted.len()
     );

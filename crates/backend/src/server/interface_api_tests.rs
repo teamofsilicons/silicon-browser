@@ -28,7 +28,7 @@ async fn lists_are_complete_without_a_limit_and_paged_with_one() {
         seed(&fixture, &owner(), &format!("s{index}"), start + TimeDelta::minutes(minute)).await;
     }
     for path in ["sessions", "recordings", "usage"] {
-        let uri = format!("/api/v1/{path}");
+        let uri = format!("/api/{path}");
         let (status, _, body) = request(&fixture.app, "GET", &uri, OWNER, None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(next_cursor(&body), None);
@@ -36,7 +36,7 @@ async fn lists_are_complete_without_a_limit_and_paged_with_one() {
         assert_eq!(all.as_array().unwrap().len(), 5);
 
         let mut paged = Vec::new();
-        let mut uri = format!("/api/v1/{path}?limit=2");
+        let mut uri = format!("/api/{path}?limit=2");
         let mut sizes = Vec::new();
         loop {
             let (status, _, body) = request(&fixture.app, "GET", &uri, OWNER, None).await;
@@ -45,7 +45,7 @@ async fn lists_are_complete_without_a_limit_and_paged_with_one() {
             sizes.push(items.len());
             paged.extend(items);
             match next_cursor(&body) {
-                Some(cursor) => uri = format!("/api/v1/{path}?limit=2&cursor={cursor}"),
+                Some(cursor) => uri = format!("/api/{path}?limit=2&cursor={cursor}"),
                 None => break,
             }
         }
@@ -63,7 +63,7 @@ async fn a_page_holds_what_the_filter_keeps_and_ends_with_the_list() {
         seed(&fixture, &owner(), &format!("{name} {index}"), start + TimeDelta::minutes(index)).await;
     }
     for path in ["sessions", "recordings"] {
-        let uri = format!("/api/v1/{path}?filter=name%3Akeep*&limit=2");
+        let uri = format!("/api/{path}?filter=name%3Akeep*&limit=2");
         let (_, _, body) = request(&fixture.app, "GET", &uri, OWNER, None).await;
         assert_eq!(names(&body), ["keep 4", "keep 2"]);
         let cursor = next_cursor(&body).unwrap();
@@ -71,7 +71,7 @@ async fn a_page_holds_what_the_filter_keeps_and_ends_with_the_list() {
         assert_eq!(names(&body), ["keep 0"]);
         assert_eq!(next_cursor(&body), None);
         // An exactly full last page has nothing after it.
-        let uri = format!("/api/v1/{path}?filter=name%3Akeep*&limit=3");
+        let uri = format!("/api/{path}?filter=name%3Akeep*&limit=3");
         let (_, _, body) = request(&fixture.app, "GET", &uri, OWNER, None).await;
         assert_eq!((names(&body).len(), next_cursor(&body)), (3, None));
     }
@@ -89,13 +89,13 @@ async fn bad_pages_are_refused_with_the_field_at_fault() {
         (&format!("limit=5&cursor={forged}"), "cursor"),
     ] {
         for path in ["profiles", "sessions", "recordings", "usage"] {
-            let (status, _, body) = request(&fixture.app, "GET", &format!("/api/v1/{path}?{query}"), OWNER, None).await;
+            let (status, _, body) = request(&fixture.app, "GET", &format!("/api/{path}?{query}"), OWNER, None).await;
             assert_eq!(status, StatusCode::BAD_REQUEST);
             let error: ApiErrorEnvelope = serde_json::from_slice(&body).unwrap();
             assert_eq!(error.error.fields[0].field, field, "{path}?{query}");
         }
     }
-    let (_, _, body) = request(&fixture.app, "GET", "/api/v1/sessions?limit=many", OWNER, None).await;
+    let (_, _, body) = request(&fixture.app, "GET", "/api/sessions?limit=many", OWNER, None).await;
     assert_eq!(serde_json::from_slice::<ApiErrorEnvelope>(&body).unwrap().error.code, "invalid_query");
 }
 
@@ -106,7 +106,7 @@ async fn lists_never_show_what_belongs_to_someone_else() {
         let body = json!({ "name": name, "location": "in", "access": access });
         let app = fixture.app.clone();
         async move {
-            let (status, _, body) = request(&app, "POST", "/api/v1/profiles", OWNER, Some(body)).await;
+            let (status, _, body) = request(&app, "POST", "/api/profiles", OWNER, Some(body)).await;
             assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
             data(&body)["id"].as_str().unwrap().to_owned()
         }
@@ -122,9 +122,9 @@ async fn lists_never_show_what_belongs_to_someone_else() {
 
     let mut seen = Vec::new();
     for path in ["profiles", "sessions", "recordings"] {
-        let (_, _, body) = request(&fixture.app, "GET", &format!("/api/v1/{path}?limit=50"), VIEWER, None).await;
+        let (_, _, body) = request(&fixture.app, "GET", &format!("/api/{path}?limit=50"), VIEWER, None).await;
         seen.push(names(&body));
-        let (_, _, body) = request(&fixture.app, "GET", &format!("/api/v1/{path}"), OWNER, None).await;
+        let (_, _, body) = request(&fixture.app, "GET", &format!("/api/{path}"), OWNER, None).await;
         assert_eq!(names(&body).len(), if path == "profiles" { 2 } else { 3 });
     }
     assert_eq!(seen, [["shared"], ["in shared"], ["in shared"]]);
@@ -149,7 +149,7 @@ async fn create(app: &Router, uri: &str, bearer: &str, key: Option<&str>, body: 
 async fn repeating_a_create_request_with_its_key_starts_one_browser() {
     let fixture = fixture().await;
     let session = json!({ "incognito": true, "name": "one", "description": "once", "ttl": "15m" });
-    let uri = "/api/v1/sessions";
+    let uri = "/api/sessions";
     let (status, _, first) = create(&fixture.app, uri, "oat_owner", Some("key-1"), &session).await;
     assert_eq!(status, StatusCode::OK);
     let (status, _, again) = create(&fixture.app, uri, "oat_owner", Some("key-1"), &session).await;
@@ -172,8 +172,8 @@ async fn repeating_a_create_request_with_its_key_starts_one_browser() {
     assert_eq!((status, &body["error"]["fields"][0]["field"]), (StatusCode::BAD_REQUEST, &json!("Idempotency-Key")));
 
     let profile = json!({ "name": "mail", "location": "in" });
-    let (_, _, first) = create(&fixture.app, "/api/v1/profiles", "oat_owner", Some("key-1"), &profile).await;
-    let (_, _, again) = create(&fixture.app, "/api/v1/profiles", "oat_owner", Some("key-1"), &profile).await;
+    let (_, _, first) = create(&fixture.app, "/api/profiles", "oat_owner", Some("key-1"), &profile).await;
+    let (_, _, again) = create(&fixture.app, "/api/profiles", "oat_owner", Some("key-1"), &profile).await;
     assert_eq!(first["data"]["id"], again["data"]["id"]);
     assert_eq!(fixture.browser.state.lock().unwrap().profiles.len(), 1);
 }
@@ -186,7 +186,7 @@ async fn a_create_request_still_running_asks_to_wait_and_a_failed_one_frees_its_
     let key = CreateKey::new("key-1", &typed).unwrap();
     let reserved =
         fixture.store.reserve_session_once("browser", &owner(), &typed, Some(&key), Utc::now()).await.unwrap();
-    let (status, headers, answer) = create(&fixture.app, "/api/v1/sessions", "oat_owner", Some("key-1"), &body).await;
+    let (status, headers, answer) = create(&fixture.app, "/api/sessions", "oat_owner", Some("key-1"), &body).await;
     assert_eq!((status, answer["error"]["code"].as_str()), (StatusCode::CONFLICT, Some("request_in_progress")));
     assert_eq!(headers["retry-after"], "1");
     // The race between two copies of one request is decided by the database.
@@ -194,7 +194,7 @@ async fn a_create_request_still_running_asks_to_wait_and_a_failed_one_frees_its_
     assert!(matches!(twice, Err(crate::store::StoreError::CreateInProgress)));
 
     fixture.store.fail_session("browser", &reserved.id, "provider failed", Utc::now()).await.unwrap();
-    let (status, _, answer) = create(&fixture.app, "/api/v1/sessions", "oat_owner", Some("key-1"), &body).await;
+    let (status, _, answer) = create(&fixture.app, "/api/sessions", "oat_owner", Some("key-1"), &body).await;
     assert_eq!(status, StatusCode::OK);
     assert_ne!(answer["data"]["id"].as_str(), Some(reserved.id.as_str()));
 }
@@ -214,7 +214,7 @@ async fn interfaces_may_call_from_any_origin_but_not_begin_a_website_sign_in() {
         let app = app.clone();
         async move { app.oneshot(request).await.unwrap().headers().clone() }
     };
-    let headers = preflight("https://interface.example", "/api/v1/sessions").await;
+    let headers = preflight("https://interface.example", "/api/sessions").await;
     assert_eq!(headers["access-control-allow-origin"], "https://interface.example");
     assert_eq!(headers["access-control-max-age"], "7200");
     assert!(headers["access-control-allow-headers"].to_str().unwrap().contains("idempotency-key"));
@@ -222,7 +222,7 @@ async fn interfaces_may_call_from_any_origin_but_not_begin_a_website_sign_in() {
     assert!(!headers.contains_key("access-control-allow-credentials"));
     assert!(headers["vary"].to_str().unwrap().to_lowercase().contains("origin"));
 
-    for uri in ["/api/v1/auth/attempts", "/api/v1/auth/attempts/id/exchange"] {
+    for uri in ["/api/auth/attempts", "/api/auth/attempts/id/exchange"] {
         assert!(!preflight("https://interface.example", uri).await.contains_key("access-control-allow-origin"));
         let headers = preflight("https://browser.example", uri).await;
         assert_eq!(headers["access-control-allow-origin"], "https://browser.example");
@@ -247,7 +247,7 @@ async fn an_internal_failure_names_its_cause_in_the_log_and_nowhere_else() {
     let fixture = fixture().await;
     let auth = Some(("oat_owner", "browser"));
     let create = json!({ "name": "Broken", "location": "us" });
-    let (_, _, body) = request(&fixture.app, "POST", "/api/v1/profiles", auth, Some(create)).await;
+    let (_, _, body) = request(&fixture.app, "POST", "/api/profiles", auth, Some(create)).await;
     let id = data(&body)["id"].as_str().unwrap().to_owned();
     sqlx::query("UPDATE profiles SET access_json = '[\"@si:owner-1\", private-value' WHERE id = $1")
         .bind(&id)
@@ -259,7 +259,7 @@ async fn an_internal_failure_names_its_cause_in_the_log_and_nowhere_else() {
     let writer = log.clone();
     let subscriber = tracing_subscriber::fmt().json().with_writer(move || writer.clone()).finish();
     let logging = tracing::subscriber::set_default(subscriber);
-    let (status, headers, body) = request(&fixture.app, "GET", &format!("/api/v1/profiles/{id}"), auth, None).await;
+    let (status, headers, body) = request(&fixture.app, "GET", &format!("/api/profiles/{id}"), auth, None).await;
     drop(logging);
     let (body, log) = (String::from_utf8(body).unwrap(), String::from_utf8(log.0.lock().unwrap().clone()).unwrap());
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
