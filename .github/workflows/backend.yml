@@ -6,7 +6,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [main, next/pods]
+    branches: [main, staging]
 
 permissions: {}
 
@@ -54,7 +54,7 @@ jobs:
   rust:
     name: Rust tests
     needs: changes
-    if: ${{ needs.changes.outputs.backend == 'true' }}
+    if: ${{ needs.changes.outputs.backend == 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/staging') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     permissions:
@@ -101,22 +101,22 @@ jobs:
   images:
     name: Backend image and tests
     needs: changes
-    if: ${{ needs.changes.outputs.backend == 'true' && github.ref != 'refs/heads/main' }}
+    if: ${{ needs.changes.outputs.backend == 'true' && github.event_name == 'pull_request' }}
     permissions:
       contents: read
     uses: teamofsilicons/silicon-infrastructure/.github/workflows/check.yml@main
 
   deploy:
     name: Deploy
-    needs: [changes, rust]
-    if: ${{ needs.changes.outputs.backend == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.backend == 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/main') }}
     concurrency:
       group: backend-deploy
       cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
-      statuses: read
+      statuses: write
     uses: teamofsilicons/silicon-infrastructure/.github/workflows/deploy.yml@main
     secrets:
       aws_account: ${{ secrets.SILICON_AWS_ACCOUNT }}
