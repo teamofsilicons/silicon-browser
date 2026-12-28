@@ -21,7 +21,7 @@ async fn usage_limits_contract_coalesces_checks_and_observes_upgraded_capacity_a
     let mut state = fixture().await.state;
     state.browser = Arc::new(BrowserUseV3::with_base_url("private-test-key", &base).unwrap());
     let app = router(state);
-    let uri = "/api/usage/limits";
+    let uri = "/api/v1/usage/limits";
     assert_eq!(request(&app, "GET", uri, None, None).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(request(&app, "GET", uri, Some(("oat_invalid", "browser")), None).await.0, StatusCode::UNAUTHORIZED);
     assert!(captured.try_recv().is_err(), "unauthorized callers must never check the account");
@@ -86,7 +86,7 @@ async fn usage_limits_failures_are_suppressed_briefly_and_do_not_return_stale_ca
     let mut state = fixture().await.state;
     state.browser = Arc::new(BrowserUseV3::with_base_url("test-key", &base).unwrap());
     let app = router(state);
-    let uri = "/api/usage/limits";
+    let uri = "/api/v1/usage/limits";
     let auth = Some(("oat_owner", "browser"));
     let (status, _, body) = request(&app, "GET", uri, auth, None).await;
     assert_eq!(status, StatusCode::OK);

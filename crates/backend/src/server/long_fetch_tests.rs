@@ -73,7 +73,7 @@ async fn ask(slow: &Slow, urls: &[String]) -> tokio::net::TcpStream {
     let mut connection = tokio::net::TcpStream::connect(slow.address).await.unwrap();
     let body = json!({ "urls": urls }).to_string();
     let request = format!(
-        "POST /api/fetch HTTP/1.1\r\nhost: browser.test\r\nauthorization: Bearer oat_owner\r\n\
+        "POST /api/v1/fetch HTTP/1.1\r\nhost: browser.test\r\nauthorization: Bearer oat_owner\r\n\
          accept-encoding: gzip, br\r\nconnection: close\r\ncontent-type: application/json\r\n\
          content-length: {}\r\n\r\n{body}",
         body.len()

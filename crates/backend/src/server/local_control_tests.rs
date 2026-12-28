@@ -8,7 +8,7 @@ async fn start(fixture: &Fixture, carbon: bool, profile: bool) -> Session {
         let (status, _, body) = request(
             &fixture.app,
             "POST",
-            "/api/profiles",
+            "/api/v1/profiles",
             Some((token, "browser")),
             Some(json!({"name":"Shared","location":"in","access":["@c:viewer-1"]})),
         )
@@ -24,7 +24,7 @@ async fn start(fixture: &Fixture, carbon: bool, profile: bool) -> Session {
         json!({"incognito":true,"name":"Local controller","description":"Fixture","ttl":"15m"})
     };
     let (status, _, body) =
-        request(&fixture.app, "POST", "/api/sessions", Some((token, "browser")), Some(payload)).await;
+        request(&fixture.app, "POST", "/api/v1/sessions", Some((token, "browser")), Some(payload)).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     serde_json::from_value(data(&body)).unwrap()
 }
@@ -39,7 +39,7 @@ async fn send(fixture: &Fixture, session: &Session, body: Value) -> (StatusCode,
     let (status, _, body) = request(
         &fixture.app,
         "POST",
-        &format!("/api/sessions/{}/commands", session.id),
+        &format!("/api/v1/sessions/{}/commands", session.id),
         Some(("oat_owner", "browser")),
         Some(body),
     )
@@ -51,7 +51,7 @@ async fn send(fixture: &Fixture, session: &Session, body: Value) -> (StatusCode,
 async fn direct_connection_is_secret_no_store_metadata_with_no_provider_execution() {
     let fixture = fixture().await;
     let session = start(&fixture, false, false).await;
-    let path = format!("/api/sessions/{}/connection", session.id);
+    let path = format!("/api/v1/sessions/{}/connection", session.id);
     let (status, headers, body) = request(&fixture.app, "GET", &path, Some(("oat_owner", "browser")), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "no-store");
@@ -100,7 +100,7 @@ async fn connection_preserves_https_cdp_discovery_endpoint_accepted_at_creation(
     let (status, headers, body) = request(
         &fixture.app,
         "GET",
-        &format!("/api/sessions/{}/connection", session.id),
+        &format!("/api/v1/sessions/{}/connection", session.id),
         Some(("oat_owner", "browser")),
         None,
     )
@@ -115,7 +115,7 @@ async fn connection_preserves_https_cdp_discovery_endpoint_accepted_at_creation(
 async fn connection_renewal_denies_removed_profile_participants_and_ending_or_expired_sessions() {
     let fixture = fixture().await;
     let session = start(&fixture, false, true).await;
-    let path = format!("/api/sessions/{}/connection", session.id);
+    let path = format!("/api/v1/sessions/{}/connection", session.id);
     fixture.store.associate_participant("browser", &session.id, "c:viewer-1",
         crate::store::ParticipantRole::Runner, Utc::now()).await.unwrap();
     let (status, _, _) = request(&fixture.app, "GET", &path, Some(("oat_viewer", "browser")), None).await;
@@ -166,7 +166,7 @@ async fn connection_renewal_denies_removed_profile_participants_and_ending_or_ex
     let (status, _, _) = request(
         &fixture.app,
         "GET",
-        &format!("/api/sessions/{}/connection", expired.id),
+        &format!("/api/v1/sessions/{}/connection", expired.id),
         Some(("oat_owner", "browser")),
         None,
     )
@@ -195,7 +195,7 @@ async fn retired_command_routes_do_not_collect_execute_or_return_history() {
     }
     for auth in [None, Some(("oat_owner", "browser"))] {
         let (status, _, body) = request(&fixture.app, "GET",
-            &format!("/api/sessions/{}/logs", session.id), auth, None).await;
+            &format!("/api/v1/sessions/{}/logs", session.id), auth, None).await;
         assert_eq!(status, StatusCode::GONE);
         assert!(!String::from_utf8_lossy(&body).contains("local-secret"));
     }
@@ -211,7 +211,7 @@ async fn historical_command_archives_are_not_exposed_with_recordings() {
     sqlx::query("INSERT INTO recording_artifacts(session_id,kind,state,next_attempt_at,artifact_path,receipt_url_enc,last_error) VALUES($1,'commands','complete',$2,'private/commands.jsonl','unused-old-ciphertext','old-command-error')")
         .bind(&session.id).bind(Utc::now().to_rfc3339()).execute(fixture.store.pool()).await.unwrap();
     let (status, _, body) = request(&fixture.app, "GET",
-        &format!("/api/recordings/{}", session.id), Some(("oat_owner", "browser")), None).await;
+        &format!("/api/v1/recordings/{}", session.id), Some(("oat_owner", "browser")), None).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     let recording = data(&body);
     assert!(recording.get("command_log_link").is_none());
@@ -239,7 +239,7 @@ async fn five_hundred_concurrent_clients_read_connections_without_browser_work()
             let (status, _, body) = request(
                 &app,
                 "GET",
-                &format!("/api/sessions/{}/connection", session.id),
+                &format!("/api/v1/sessions/{}/connection", session.id),
                 Some((&token, "browser")),
                 None,
             )
