@@ -21,9 +21,9 @@ People: alice, bob, carol, dave (Carbons, c:alice ...), scout, helper (Silicons,
 dora (a Carbon with an account in an organization, c:dora.acme-c56d03).
 Alice, Bob and Scout are in the group north, the others in the group south.
 
-  Access token        test.alice.token               works at once, for as long as this runs
-  Short-lived token   slt_alice-ANYTHING             works once, for POST /api/v1/auth/exchange
-  Refresh token       sar_alice-ANYTHING             works once, for POST /api/v1/auth/refresh
+  Access token        POST /tokens {"name":"alice"}  on the control address; "seconds" says how long it works
+  Short-lived token   slt_alice-ANYTHING             works once, for POST /v1/auth/exchange
+  Refresh token       sar_alice-ANYTHING             works once, for POST /v1/auth/refresh
 
 Control address, http://127.0.0.1:9100, JSON in and out:
 
@@ -36,7 +36,8 @@ Control address, http://127.0.0.1:9100, JSON in and out:
   GET  /browsers?session=SESSION_ID               browsers at Browser Use, with "stops": how often each was stopped
   POST /browsers {"recording":"at-stop"}          when browsers started from now on have a video: at-stop, later (at
                                                   the next look) or never
-  POST /people  {"name":"bob","status":"suspended","tokens":false}      take access away; "active", true gives it back
+  POST /people  {"name":"bob","status":"suspended","tokens":false}      take access away; "active", true gives it back.
+       Whoever listens for sign-outs hears of it, unless "quiet" is true
   POST /webhook {"to":"http://127.0.0.1:8080/webhooks/accounts","type":"membership.access_removed","name":"bob"}
        sends a signed Accounts event and returns the answer. "event_id" repeats one, "secret" signs with another
        key, "age":400 makes it old, "signature" and "app_id" replace these.
@@ -51,6 +52,7 @@ import base64
 import hashlib
 import hmac
 import json
+import queue
 import re
 import secrets
 import ssl
@@ -84,6 +86,7 @@ TOKENS, USED, CODES = {}, set(), {}
 PROFILES, BROWSERS, OBJECTS, CONNECTIONS = {}, {}, {}, {}
 OPTIONS = argparse.Namespace()
 MODE = {"recording": "at-stop"}
+SIGN_OUTS, LISTENING = [], set()
 
 
 def now():
@@ -105,6 +108,50 @@ class Answer(Exception):
 # --- Silicon Accounts ----------------------------------------------------------------------------
 
 
+class Key:
+    """Signs access tokens with Ed25519 (RFC 8032), which Python doesn't bring along. For made-up tokens only."""
+    P, L = 2**255 - 19, 2**252 + 27742317777372353535851937790883648493
+    D = -121665 * pow(121666, -1, P) % P
+    Y = 4 * pow(5, -1, P) % P
+    X = 15112221349535400772501151409588531511454012693041857206046113283949847762202
+
+    def __init__(self):
+        seed = hashlib.sha512(secrets.token_bytes(32)).digest()
+        self.a, self.prefix = int.from_bytes(seed[:32], "little") & ((1 << 254) - 8) | (1 << 254), seed[32:]
+        self.public = self.times(self.a)
+
+    def times(self, n):
+        """n times the base point, as 32 bytes."""
+        P, D = self.P, self.D
+
+        def add(p, q):
+            a, b = (p[1] - p[0]) * (q[1] - q[0]) % P, (p[1] + p[0]) * (q[1] + q[0]) % P
+            c, d = 2 * p[3] * q[3] * D % P, 2 * p[2] * q[2] % P
+            e, f, g, h = b - a, d - c, d + c, b + a
+            return e * f % P, g * h % P, f * g % P, e * h % P
+
+        sum_, point = (0, 1, 1, 0), (self.X, self.Y, 1, self.X * self.Y % P)
+        while n:
+            if n & 1:
+                sum_ = add(sum_, point)
+            point, n = add(point, point), n >> 1
+        z = pow(sum_[2], -1, P)
+        return (sum_[1] * z % P | (sum_[0] * z % P & 1) << 255).to_bytes(32, "little")
+
+    def sign(self, text):
+        number = lambda *parts: int.from_bytes(hashlib.sha512(b"".join(parts)).digest(), "little") % self.L
+        r = number(self.prefix, text)
+        point = self.times(r)
+        return point + ((r + number(point, self.public, text) * self.a) % self.L).to_bytes(32, "little")
+
+
+KEY = Key()
+
+
+def text64(raw):
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
 def person(name):
     if name not in PEOPLE:
         raise Answer(400, {"error": "invalid_grant"})
@@ -112,17 +159,62 @@ def person(name):
 
 
 def access_token(name, seconds=1800):
-    part = lambda value: base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
-    claims = {"iss": OPTIONS.issuer, "sub": PEOPLE[name]["uuid"], "jti": secrets.token_hex(8)}
-    token = f"{part({'alg': 'none', 'stand-in': True})}.{part(claims)}.{secrets.token_hex(16)}"
-    TOKENS[token] = {"name": name, "exp": int(time.time()) + seconds}
+    account, until = PEOPLE[name], int(time.time()) + seconds
+    claims = {"iss": OPTIONS.issuer, "sub": account["uuid"], "aud": APP, "exp": until, "kind": account["kind"],
+              "id": account["id"], "mid": f"{APP}:{account['uuid']}", "fid": str(uuid.uuid4()), "scope": "profile",
+              "jti": secrets.token_hex(8)}
+    parts = {"alg": "EdDSA", "typ": "JWT", "kid": "stand-in"}, claims
+    text = ".".join(text64(json.dumps(part).encode()) for part in parts)
+    token = f"{text}.{text64(KEY.sign(text.encode()))}"
+    TOKENS[token] = {"name": name, "exp": until}
     return token
+
+
+def sign_outs(request):
+    """Tells about sign-outs for as long as the caller listens. It begins with what happens next."""
+    say = queue.SimpleQueue()
+    with LOCK:
+        told = len(SIGN_OUTS)
+        LISTENING.add(say)
+    request.close_connection = True
+    try:
+        request.send_response(200)
+        request.send_header("content-type", "text/event-stream")
+        request.send_header("connection", "close")
+        request.end_headers()
+        request.wfile.write(b"event: reset\ndata: {}\nid: %d\n\nevent: ready\ndata: {}\n\n" % told)
+        while True:
+            try:
+                number, account = say.get(timeout=15)
+                event = f"event: signed_out\ndata: {json.dumps({'account_uuid': account})}\nid: {number}\n\n"
+            except queue.Empty:
+                event = ": heartbeat\n\n"
+            request.wfile.write(event.encode())
+    except OSError:
+        pass
+    finally:
+        with LOCK:
+            LISTENING.discard(say)
+
+
+def signed_out(account):
+    with LOCK:
+        SIGN_OUTS.append(account)
+        for listener in LISTENING:
+            listener.put((len(SIGN_OUTS), account))
 
 
 def accounts(request):
     path, form = request.path, request.form
     if path == "/.well-known/openid-configuration":
-        return {"issuer": OPTIONS.issuer, "authorization_endpoint": f"http://127.0.0.1:{OPTIONS.accounts}/authorize"}
+        # The names of the others count only for programs which call them.
+        others = {f"{name}_endpoint": f"{OPTIONS.issuer}/v1/oauth/{name}"
+                  for name in ("token", "userinfo", "revocation", "introspection")}
+        return {"issuer": OPTIONS.issuer, "authorization_endpoint": f"http://127.0.0.1:{OPTIONS.accounts}/authorize",
+                "jwks_uri": f"{OPTIONS.issuer}/.well-known/jwks.json", **others}
+    if path == "/.well-known/jwks.json":
+        return {"keys": [{"kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig", "kid": "stand-in",
+                          "x": text64(KEY.public)}]}
     if path.endswith("/authorize"):
         # The sign-in page. It signs in ?person=NAME without a question.
         query = request.query
@@ -133,6 +225,10 @@ def accounts(request):
     secret = base64.b64encode(f"{APP}:{OPTIONS.app_secret}".encode()).decode()
     if request.headers.get("authorization") != f"Basic {secret}":
         raise Answer(401, {"error": "invalid_client"})
+    if path == "/v1/events/stream":
+        return sign_outs(request)
+    if path == "/v1/events/ack":
+        raise Answer(204)
     if path == "/v1/oauth/introspect":
         return introspect(form.get("token", ""))
     if path == "/v1/oauth/token":
@@ -150,10 +246,7 @@ def accounts(request):
 
 
 def introspect(token):
-    if fixed := re.fullmatch(r"test\.([a-z]+)\.token", token):
-        known = {"name": fixed[1], "exp": int(time.time()) + 1800} if fixed[1] in PEOPLE else None
-    else:
-        known = TOKENS.get(token)
+    known = TOKENS.get(token)
     if not known or known["exp"] <= time.time():
         return {"active": False}
     account = PEOPLE[known["name"]]
@@ -493,7 +586,10 @@ def control(request):
             return [one for one in BROWSERS.values() if session in (None, one["metadata"].get("sb_session_id"))]
     if path == "/people":
         if wish:
-            PEOPLE[wish["name"]].update({name: wish[name] for name in ("status", "tokens", "id") if name in wish})
+            account = PEOPLE[wish["name"]]
+            account.update({name: wish[name] for name in ("status", "tokens", "id") if name in wish})
+            if (not account["tokens"] or account["status"] != "active") and not wish.get("quiet"):
+                signed_out(account["uuid"])
         return PEOPLE
     if path == "/tokens":
         return {"token": access_token(wish["name"], wish.get("seconds", 1800))}
@@ -561,7 +657,7 @@ def handler(service, work):
                     raise
                 except Exception as error:  # a stand-in which cannot answer must say so
                     answer = Answer(500, {"error": f"stand-in: {error!r}"})
-                if self.close_connection and service == "cdp":
+                if self.close_connection and (service == "cdp" or self.path == "/v1/events/stream"):
                     return
             if plan and plan.get("status"):
                 answer = Answer(plan["status"], plan.get("body", {"error": "planned"}), plan.get("headers"))

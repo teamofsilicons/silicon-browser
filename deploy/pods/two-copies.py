@@ -19,8 +19,8 @@ COPIES = {1: "http://127.0.0.1:8081", 2: "http://127.0.0.1:8081" if ONE else "ht
 CONTROL = "http://127.0.0.1:9100"
 NOTES = "/tmp/notes.json"
 ENOUGH = "/tmp/enough"
-ALICE = "test.alice.token"
-BOB = "test.bob.token"
+ALICE, BOB = "alice", "bob"
+TOKENS = {}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -35,7 +35,7 @@ def ask(method, url, body=None, token=None, headers=None, timeout=40):
     """Status, answer and headers. Only a connection that breaks raises an error."""
     headers = {"content-type": "application/json", **(headers or {})}
     if token:
-        headers["authorization"] = f"Bearer {token}"
+        headers["authorization"] = f"Bearer {token if '.' in token else token_of(token)}"
     data = None if body is None else json.dumps(body).encode()
     try:
         answer = OPENER.open(urllib.request.Request(url, data, headers, method=method), timeout=timeout)
@@ -60,6 +60,12 @@ def control(method, path, body=None):
     status, answer, _ = ask(method, CONTROL + path, body)
     need(status == 200, f"the stand-ins answered {status} for {path}")
     return answer
+
+
+def token_of(name):
+    if name not in TOKENS:
+        TOKENS[name] = control("POST", "/tokens", {"name": name, "seconds": 86400})["token"]
+    return TOKENS[name]
 
 
 def need(true, why):
@@ -104,39 +110,39 @@ def ready():
 
 def shared():
     odd = "Größe 👩🏽‍💻 שלום"
-    profile = on(1, "POST", "/api/v1/profiles", {"name": odd, "location": "DE"})
-    need(on(2, "GET", f"/api/v1/profiles/{profile['id']}")["name"] == odd, "copy 2 does not know the profile")
-    on(2, "PATCH", f"/api/v1/profiles/{profile['id']}", {"name": "changed on copy 2"})
-    seen = on(1, "GET", f"/api/v1/profiles/{profile['id']}")["name"]
+    profile = on(1, "POST", "/v1/profiles", {"name": odd, "location": "DE"})
+    need(on(2, "GET", f"/v1/profiles/{profile['id']}")["name"] == odd, "copy 2 does not know the profile")
+    on(2, "PATCH", f"/v1/profiles/{profile['id']}", {"name": "changed on copy 2"})
+    seen = on(1, "GET", f"/v1/profiles/{profile['id']}")["name"]
     need(seen == "changed on copy 2", "copy 1 does not see the change of copy 2")
 
     wish = {"profile_id": profile["id"], "name": "kept", "description": "for the last check", "ttl": "60m"}
-    session = on(1, "POST", "/api/v1/sessions", wish)
-    need(on(2, "GET", f"/api/v1/sessions/{session['id']}")["status"] == "active", "copy 2 does not know the session")
+    session = on(1, "POST", "/v1/sessions", wish)
+    need(on(2, "GET", f"/v1/sessions/{session['id']}")["status"] == "active", "copy 2 does not know the session")
     # A profile runs one browser at a time, also when the second wish arrives at the other copy.
-    status, *_ = ask("POST", COPIES[2] + "/api/v1/sessions", {**wish, "name": "second"}, ALICE)
+    status, *_ = ask("POST", COPIES[2] + "/v1/sessions", {**wish, "name": "second"}, ALICE)
     need(status == 409, f"a second session with the same profile answered {status} on copy 2")
 
     # The same create request, sent to both copies at the same moment, makes one session.
     key, made = {"idempotency-key": str(uuid.uuid4())}, []
     same = {"incognito": True, "name": "once", "description": "sent twice", "ttl": "60m"}
     both = [threading.Thread(target=lambda copy=copy: made.append(
-        ask("POST", COPIES[copy] + "/api/v1/sessions", same, ALICE, key))) for copy in COPIES]
+        ask("POST", COPIES[copy] + "/v1/sessions", same, ALICE, key))) for copy in COPIES]
     [one.start() for one in both]
     [one.join() for one in both]
-    made.append(ask("POST", COPIES[1] + "/api/v1/sessions", same, ALICE, key))
+    made.append(ask("POST", COPIES[1] + "/v1/sessions", same, ALICE, key))
     ids = {answer["data"]["id"] for status, answer, _ in made if status in (200, 201)}
     need(len(ids) == 1 and made[-1][0] in (200, 201), f"the same request made {len(ids)} sessions")
 
     # The website's sign-in: begun on copy 1, finished on copy 2, and used up for both.
-    attempt = on(1, "POST", "/api/v1/auth/attempts", {"identity_kind": "carbon"}, None)
+    attempt = on(1, "POST", "/v1/auth/attempts", {"identity_kind": "carbon"}, None)
     status, _, headers = ask("GET", attempt["authorize_url"] + "&person=alice")
     need(status == 302, f"the stand-in's sign-in page answered {status}")
     back = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(headers["location"]).query))
-    path = f"/api/v1/auth/attempts/{attempt['attempt_id']}/exchange"
+    path = f"/v1/auth/attempts/{attempt['attempt_id']}/exchange"
     finish = {"state": back["state"], "code": back["code"], "contract_version": 2}
     signed_in = on(2, "POST", path, finish, None)
-    need(on(1, "GET", "/api/v1/me", token=signed_in["access_token"]), "copy 1 does not know the new sign-in")
+    need(on(1, "GET", "/v1/me", token=signed_in["access_token"]), "copy 1 does not know the new sign-in")
     on(1, "POST", path, finish, None, expect=(401,))
     notes(profile=profile["id"], session=session["id"], token=signed_in["access_token"])
     print("ok 1. " + ("Saved, changed and read again. The same request twice makes one session, and sign-in works" if ONE
@@ -144,24 +150,22 @@ def shared():
 
 
 def message():
-    """Each copy remembers for 15 seconds who somebody is. A message from Accounts must end that on both."""
-    began = time.monotonic()
-    on(2, "GET", "/api/v1/me", token=BOB)
-    control("POST", "/people", {"name": "bob", "tokens": False})
-    on(2, "GET", "/api/v1/me", token=BOB)  # still remembered, or this check would prove nothing
+    """Each copy remembers who somebody is. A message from Accounts to one of them must end that on both."""
+    on(2, "GET", "/v1/me", token=BOB)
+    control("POST", "/people", {"name": "bob", "tokens": False, "quiet": True})
+    on(2, "GET", "/v1/me", token=BOB)  # still remembered, or this check would prove nothing
     sent = control("POST", "/webhook", {"to": COPIES[1] + "/webhooks/accounts", "name": "bob"})
     need(sent["status"] == 200, f"copy 1 answered {sent['status']} to the message from Accounts")
     told = time.monotonic()
-    wait_for(lambda: ask("GET", COPIES[2] + "/api/v1/me", token=BOB)[0] == 401, 8, "copy 2 still lets Bob in")
-    took, all_in_all = time.monotonic() - told, time.monotonic() - began
-    need(all_in_all < 12, f"it took {all_in_all:.0f} seconds, so copy 2 may only have forgotten by itself")
+    wait_for(lambda: ask("GET", COPIES[2] + "/v1/me", token=BOB)[0] == 401, 8, "copy 2 still lets Bob in")
+    took = time.monotonic() - told
     control("POST", "/people", {"name": "bob", "tokens": True})
     where = "" if ONE else " to copy 1"
     print(f"ok 2. A message from Accounts{where} ended a remembered sign-in{where and ' on copy 2'} after {took:.1f} s")
 
 
 def timed_start():
-    made = [on(1 + number % 2, "POST", "/api/v1/sessions", {
+    made = [on(1 + number % 2, "POST", "/v1/sessions", {
         "incognito": True, "name": f"timed {number}", "description": "ends by itself", "ttl": "15m"})["id"]
         for number in range(6)]
     notes(timed=made)
@@ -169,9 +173,9 @@ def timed_start():
 
 def timed():
     made = notes()["timed"]
-    wait_for(lambda: all(on(2, "GET", f"/api/v1/sessions/{one}")["status"] == "expired" for one in made), 60,
+    wait_for(lambda: all(on(2, "GET", f"/v1/sessions/{one}")["status"] == "expired" for one in made), 60,
              "the sessions whose time is over did not end")
-    wait_for(lambda: all(on(1, "GET", f"/api/v1/recordings/{one}").get("storage") for one in made), 120,
+    wait_for(lambda: all(on(1, "GET", f"/v1/recordings/{one}").get("storage") for one in made), 120,
              "their recordings were not stored")
     time.sleep(35)  # both copies look every 15 seconds, so each had two more chances to do it again
     for one in made:
@@ -210,13 +214,13 @@ def stop():
             copy = copies[turn % len(copies)]
             try:
                 if number < 4:
-                    status, answer, _ = ask("POST", COPIES[copy] + "/api/v1/search", {"query": f"q {turn}"}, ALICE)
+                    status, answer, _ = ask("POST", COPIES[copy] + "/v1/search", {"query": f"q {turn}"}, ALICE)
                 elif number < 6:
                     wish = {"name": f"n {number} {turn}", "location": "US"}
-                    status, answer, _ = ask("POST", COPIES[copy] + "/api/v1/profiles", wish, ALICE)
+                    status, answer, _ = ask("POST", COPIES[copy] + "/v1/profiles", wish, ALICE)
                     time.sleep(0.2)
                 else:
-                    status, answer, _ = ask("GET", COPIES[copy] + "/api/v1/profiles", None, ALICE)
+                    status, answer, _ = ask("GET", COPIES[copy] + "/v1/profiles", None, ALICE)
                     time.sleep(0.05)
             except OSError as error:
                 status, answer = 0, repr(error)
@@ -247,7 +251,7 @@ def restarts():
             with lock:
                 asked.append(name)
             try:
-                status, answer, _ = ask("POST", COPIES[1] + "/api/v1/profiles", {"name": name, "location": "US"}, ALICE)
+                status, answer, _ = ask("POST", COPIES[1] + "/v1/profiles", {"name": name, "location": "US"}, ALICE)
             except OSError:
                 status, answer = 0, None  # nobody is there for a moment, or the answer was cut off
             if status in (200, 201):
@@ -260,7 +264,7 @@ def restarts():
     [one.join() for one in threads]
     need(len(answered) > 30, f"only {len(answered)} profiles were saved, too few to prove anything")
     need(len(asked) > len(answered), "no request met a restart, so this proves nothing")
-    there = on(1, "GET", "/api/v1/profiles")
+    there = on(1, "GET", "/v1/profiles")
     names = [one["name"] for one in there if one["name"].startswith("restart ")]
     need(len(names) == len(set(names)), "a profile is there twice")
     missing = [name for id, name in answered if not any(one["id"] == id and one["name"] == name for one in there)]
@@ -272,16 +276,16 @@ def restarts():
 def kept():
     known = notes()
     for copy in COPIES:
-        name = on(copy, "GET", f"/api/v1/profiles/{known['profile']}")["name"]
+        name = on(copy, "GET", f"/v1/profiles/{known['profile']}")["name"]
         need(name == "changed on copy 2", "the profile changed")
-        need(on(copy, "GET", f"/api/v1/sessions/{known['session']}")["status"] == "active", "the session is gone")
-        on(copy, "GET", "/api/v1/me", token=known["token"])
+        need(on(copy, "GET", f"/v1/sessions/{known['session']}")["status"] == "active", "the session is gone")
+        on(copy, "GET", "/v1/me", token=known["token"])
         for one in known["timed"]:
-            need(on(copy, "GET", f"/api/v1/recordings/{one}").get("storage"), "a recording is gone")
+            need(on(copy, "GET", f"/v1/recordings/{one}").get("storage"), "a recording is gone")
     # The new copies can still read what the old ones encrypted, and end a browser that they did not start.
-    on(2, "GET", f"/api/v1/sessions/{known['session']}/connection")
-    on(1, "POST", f"/api/v1/sessions/{known['session']}/end", {"note": "done"})
-    need(on(2, "GET", f"/api/v1/sessions/{known['session']}")["status"] == "ended", "copy 2 does not see the end")
+    on(2, "GET", f"/v1/sessions/{known['session']}/connection")
+    on(1, "POST", f"/v1/sessions/{known['session']}/end", {"note": "done"})
+    need(on(2, "GET", f"/v1/sessions/{known['session']}")["status"] == "ended", "copy 2 does not see the end")
     print(f"ok 5. {'A new copy' if ONE else 'Two new copies'}: profile, session, sign-in and recordings are still there")
 
 

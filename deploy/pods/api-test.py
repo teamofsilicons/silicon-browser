@@ -38,7 +38,7 @@ from http.client import HTTPConnection
 from pathlib import Path
 
 NORMAL, NOBODY, OTHER, WRONG = "normal", "without sign-in", "somebody else", "wrong input"
-API = "/api/v1"
+API = "/v1"
 NOT_THERE = "01a2ab33-7c26-7fe3-826c-5df812a60a0c"
 IDS = {name: f"{0xA1 + place:08x}-0000-4000-8000-0000000000{0xA1 + place:02x}"
        for place, name in enumerate(["alice", "bob", "carol", "dave", "scout", "helper", "dora"])}
@@ -52,6 +52,7 @@ TESTED = {}  # (method, route) -> kinds of checks
 SPEC = {}
 SHAPES = {"checked": 0}
 UNSEEN = {}  # name of an ID in the API -> state -> an item which Dave cannot see
+SIGNED_IN = {}
 TURN = itertools.count()
 
 
@@ -102,12 +103,20 @@ def http(method, url, body=None, headers=None, timeout=60):
         return 0, {}, f"no answer: {error}".encode()
 
 
+def token_of(who):
+    """One access token for each person, for the whole test."""
+    with PRINTING:
+        if who not in SIGNED_IN:
+            SIGNED_IN[who] = stand_in("/tokens", {"name": who, "seconds": 86400})["token"]
+        return SIGNED_IN[who]
+
+
 def ask(who, method, path, body=None, copy=None, key=None, broken=False, **headers):
     """One API call. Without `copy`, the two copies take turns. Only with `broken` may the answer be 500."""
     copy = next(TURN) % 2 if copy is None else copy
     headers = {name.replace("_", "-"): value for name, value in headers.items()}
     if who:
-        headers["authorization"] = "Bearer " + (who if "." in who else f"test.{who}.token")
+        headers["authorization"] = "Bearer " + (who if "." in who else token_of(who))
     if key:
         headers["idempotency-key"] = key
     data = body
@@ -115,7 +124,7 @@ def ask(who, method, path, body=None, copy=None, key=None, broken=False, **heade
         data = json.dumps(body).encode()
     if data is not None:
         headers.setdefault("content-type", "application/json")
-    full = path if path.startswith(("/healthz", "/readyz", "/webhooks", "/api", "/nothing")) else API + path
+    full = path if path.startswith(("/health", "/readyz", "/webhooks", "/api", "/v1", "/nothing")) else API + path
     status, received, text = http(method, OPTIONS.copy[copy] + full, data, headers)
     answer = Answer(method, full, data, copy + 1, status, received, text)
     if status in (0, 500) and not broken:  # nothing that is planned here may end like this, whatever the check around it says
@@ -228,7 +237,7 @@ def fact(good, name, what, expected="", came=""):
 
 def documented_shape(answer):
     """Every good answer has to look the way openapi.json says."""
-    if not SPEC or answer.status != 200 or not answer.path.startswith("/api/v1/") or answer.path.endswith(".json"):
+    if not SPEC or answer.status != 200 or not answer.path.startswith("/v1/") or answer.path.endswith(".json"):
         return
     described = SPEC["paths"].get(template(answer.method, answer.path), {}).get(answer.method.lower())
     if not described:
@@ -361,7 +370,9 @@ def stops(session):
 
 def health_and_documents():
     for copy in (0, 1):
-        expect(ask(None, "GET", "/healthz", copy=copy), NORMAL, f"copy {copy + 1} runs", 200, {"status": "ok"})
+        for path in ("/healthz", "/health"):
+            answer = ask(None, "GET", path, copy=copy)
+            fact((answer.status, answer.body) == (200, b"ok"), covered(answer, NORMAL), f"copy {copy + 1} runs", "ok", answer)
         if ("GET", "/readyz") in TESTED:
             answer = ask(None, "GET", "/readyz", copy=copy)
             fact(answer.status == 200, covered(answer, NORMAL), f"copy {copy + 1} can work", 200, answer)
@@ -390,14 +401,14 @@ def interfaces_on_other_sites():
         return answer.headers.get("access-control-allow-origin")
 
     foreign = "https://interface.example"
-    fact(allowed("/sessions", foreign) == foreign, "OPTIONS /api/v1/sessions", "a page of another site may call",
+    fact(allowed("/sessions", foreign) == foreign, "OPTIONS /v1/sessions", "a page of another site may call",
          foreign, allowed("/sessions", foreign))
-    fact(allowed("/auth/attempts", foreign) is None, "OPTIONS /api/v1/auth/attempts",
+    fact(allowed("/auth/attempts", foreign) is None, "OPTIONS /v1/auth/attempts",
          "another site may not start the website's sign-in", None, allowed("/auth/attempts", foreign))
-    fact(allowed("/auth/attempts", OPTIONS.website) == OPTIONS.website, "OPTIONS /api/v1/auth/attempts",
+    fact(allowed("/auth/attempts", OPTIONS.website) == OPTIONS.website, "OPTIONS /v1/auth/attempts",
          "the website may", OPTIONS.website, allowed("/auth/attempts", OPTIONS.website))
     answer = ask("alice", "GET", "/me", origin=foreign)
-    fact("x-request-id" in (answer.headers.get("access-control-expose-headers") or ""), "GET /api/v1/me",
+    fact("x-request-id" in (answer.headers.get("access-control-expose-headers") or ""), "GET /v1/me",
          "a page may read the request id", "x-request-id", answer.headers.get("access-control-expose-headers"))
 
 
@@ -867,7 +878,7 @@ def ending(session):
     expect(ask("alice", "POST", f"/sessions/{NOT_THERE}/end", {"note": "x"}), WRONG, "an unknown session", 404,
            "not_found")
     expect_same(ask("bob", "POST", path, {"note": "x"}), ask("bob", "POST", f"/sessions/{NOT_THERE}/end", {"note": "x"}))
-    fact(stops(session) == 0, "POST /api/v1/sessions/{session_id}/end [somebody else]", "and nothing was stopped", 0,
+    fact(stops(session) == 0, "POST /v1/sessions/{session_id}/end [somebody else]", "and nothing was stopped", 0,
          stops(session))
     done = ask("alice", "POST", path, {"note": "Prices saved"}, copy=1)
     expect(done, NORMAL, "started on copy 1, ended on copy 2", 200, {
@@ -886,7 +897,7 @@ def ending(session):
     lost = new_session()["id"]
     next_answer("browser-use", "PATCH /api/v3/browsers", status=500, after=True)
     expect(end(lost), "outside fails", "a stop whose answer got lost still counts", 200, {"status": "ended"})
-    fact(stops(lost) == 1, "POST /api/v1/sessions/{session_id}/end [outside fails]", "and was sent once", 1, stops(lost))
+    fact(stops(lost) == 1, "POST /v1/sessions/{session_id}/end [outside fails]", "and was sent once", 1, stops(lost))
     stuck = new_session()["id"]
     next_answer("browser-use", "PATCH /api/v3/browsers", status=500)
     expect(end(stuck), "outside fails", "Browser Use does not stop it", 502, "provider_failure")
@@ -957,7 +968,7 @@ def lists():
         fact(pieces == [strip(one, whole.data) for one in whole.data], covered(answer, "pages"),
              "pages of two, read from both copies in turn, make the whole list", [ident(one) for one in whole.data],
              [ident(one) for one in pieces])
-        for query, field in [("limit=0", "limit"), ("limit=201", "limit"), ("cursor=abc", "limit"),
+        for query, field in [("limit=0", "limit"), ("limit=201", "limit"), ("cursor=abc", "cursor"),
                              ("limit=5&cursor=abc", "cursor")]:
             answer = ask("dave", "GET", f"{path}?{query}")
             expect(answer, WRONG, f"?{query}", 400, "invalid_request")
@@ -1008,7 +1019,7 @@ def usage(session):
     before = at_provider(running)["looks"]
     expect(ask("bob", "GET", f"/usage/{running}"), NORMAL, "a running session is brought up to date", 200,
            {"cost": {"browser": {"micros": 1000}}})
-    fact(at_provider(running)["looks"] > before, "GET /api/v1/usage/{session_id} [normal]", "by asking Browser Use",
+    fact(at_provider(running)["looks"] > before, "GET /v1/usage/{session_id} [normal]", "by asking Browser Use",
          "one look", at_provider(running)["looks"] - before)
     next_answer("browser-use", "^GET /api/v3/browsers", status=500)
     expect(ask("bob", "GET", f"/usage/{running}"), "outside fails", "and still answers when Browser Use fails", 200)
@@ -1105,8 +1116,8 @@ def accounts_fails():
     expect(answer, "outside fails", "Accounts fails", 503, "accounts_unavailable")
     next_answer("accounts", "introspect", status=429, headers={"retry-after": "7"})
     answer = ask(fresh, "GET", "/me", copy=0)
-    expect(answer, "outside fails", "Accounts is too busy", 429, "accounts_unavailable")
-    fact(answer.headers.get("retry-after") == "7", covered(answer, "outside fails"), "says when to try again", "7",
+    expect(answer, "outside fails", "Accounts is too busy", 503, "accounts_unavailable")
+    fact(answer.headers.get("retry-after") == "3", covered(answer, "outside fails"), "says when to try again", "3",
          answer.headers.get("retry-after"))
     if ("GET", "/readyz") in TESTED:
         next_answer("accounts", "", status=500, times=5)
@@ -1147,7 +1158,7 @@ def webhooks():
     # Taking access away has to reach the copy which did not get the event.
     for copy in (0, 1):
         expect(ask("bob", "GET", "/me", copy=copy), NORMAL, f"Bob is signed in on copy {copy + 1}", 200)
-    stand_in("/people", {"name": "bob", "tokens": False})
+    stand_in("/people", {"name": "bob", "tokens": False, "quiet": True})
     send(0)
     here = ask("bob", "GET", "/me", copy=0)
     expect(here, NOBODY, "access taken away ends at once on the copy which was told", 401, "unauthenticated")
@@ -1155,12 +1166,14 @@ def webhooks():
     fact(there, covered(here, "two copies"), "and within 3 seconds on the other one", "401 unauthenticated",
          there or "still signed in")
     stand_in("/people", {"name": "bob", "tokens": True})
-    expect(ask("bob", "GET", "/me", copy=0), NORMAL, "access given back works", 200)
+    SIGNED_IN.pop("bob")   # a token which has ended stays so
+    expect(ask("bob", "GET", "/me", copy=0), NORMAL, "access given back works with a new sign-in", 200)
     ask("bob", "GET", "/me", copy=1)
     stand_in("/people", {"name": "bob", "tokens": False})
-    gone = wait_for(16, lambda: all(ask("bob", "GET", "/me", copy=copy).status == 401 for copy in (0, 1)))
-    fact(gone, covered(here, "timer"), "without an event it ends within 15 seconds, on both copies", 401, "still signed in")
+    gone = wait_for(3, lambda: all(ask("bob", "GET", "/me", copy=copy).status == 401 for copy in (0, 1)))
+    fact(gone, covered(here, "two copies"), "without the webhook Accounts tells both copies itself", 401, "still signed in")
     stand_in("/people", {"name": "bob", "tokens": True})
+    SIGNED_IN.pop("bob")
 
 
 # --- The same answer for everything a person cannot see -------------------------------------------
@@ -1200,12 +1213,12 @@ def times(method, *calls, count=100):
     """Milliseconds of `count` requests for each of the calls, which take turns on one open connection."""
     address = urllib.parse.urlsplit(OPTIONS.copy[0])
     connection = HTTPConnection(address.hostname, address.port, timeout=30)
-    headers = {"authorization": "Bearer test.dave.token", "content-type": "application/json"}
+    headers = {"authorization": "Bearer " + token_of("dave"), "content-type": "application/json"}
     taken = [[] for _ in calls]
     for turn in range(count):
         for number in range(len(calls)) if turn % 2 else reversed(range(len(calls))):
             path, body = calls[number]
-            path = path if path.startswith("/api") else API + path
+            path = path if path.startswith("/v1") else API + path
             started = time.perf_counter()
             connection.request(method, path, None if body is None else json.dumps(body), headers)
             connection.getresponse().read()

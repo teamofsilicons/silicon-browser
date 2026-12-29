@@ -5,7 +5,7 @@
   python3 api-test-cli.py --copy http://127.0.0.1:8081 --copy http://127.0.0.1:8082 3.2.0 3.1.0
 
 The first command gets the npm package of each version and compares its checksum with the npm registry. Only this one
-needs the internet. The second runs the Linux program from it with a home folder of its own and an invented account.
+needs the internet. The second runs the program from it with a home folder of its own and an invented account.
 One line for each check, exit code 1 if one failed.
 RELEASED_CLI="3.2.0 3.1.0" bash api-test.sh starts all that is needed.
 """
@@ -64,8 +64,8 @@ def download(version):
 
 
 def program_of(version):
-    machine = {"aarch64": "arm64", "x86_64": "x64"}[platform.machine()]
-    return Path(OPTIONS.folder) / version / "package" / "bin" / f"browser-linux-{machine}"
+    machine = {"aarch64": "arm64", "arm64": "arm64", "x86_64": "x64"}[platform.machine()]
+    return Path(OPTIONS.folder) / version / "package" / "bin" / f"browser-{platform.system().lower()}-{machine}"
 
 
 class Command:

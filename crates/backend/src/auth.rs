@@ -351,7 +351,11 @@ impl AccountsIdentityProvider {
             if matches!(error, ClientError::OAuth(_) | ClientError::Api(_)) {
                 tracing::error!(code = error.code(), "Accounts refuses to check tokens for Browser");
             }
-            upstream(UpstreamFailure::Unavailable)
+            IdentityError::Upstream {
+                kind: UpstreamFailure::Unavailable,
+                request_id: None,
+                retry_after: Some(Duration::from_secs(3)),
+            }
         })?;
         identity_from_claims(answer.into(), &published.issuer, &self.app_id)
     }
