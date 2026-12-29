@@ -56,7 +56,7 @@ export const EMPTY = { sessions: [], profiles: [], recordings: [], usage: [] };
 
 class HttpError extends Error { constructor(status, message, code, details) { super(message); this.status = status; this.code = code; this.details = details; } }
 
-/** An in-memory Browser API (`/api`) with the response envelope, CORS, and bearer checks of the real one. */
+/** An in-memory Browser API (`/api/v1`) with the response envelope, CORS, and bearer checks of the real one. */
 export function createBackend(origin, { data = {}, failLimits = false } = {}) {
   const db = { ...fixtures(), ...structuredClone(data) };
   const tokens = new Map([[ADA_AUTH.access_token, ADA], [ATLAS_AUTH.access_token, ATLAS]]);
@@ -144,14 +144,14 @@ export function createBackend(origin, { data = {}, failLimits = false } = {}) {
     const cors = { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Headers': 'accept, authorization, content-type, idempotency-key', 'Access-Control-Allow-Methods': 'GET, POST, PATCH', 'Access-Control-Expose-Headers': 'x-sb-auth-rejected, x-request-id', Vary: 'Origin' };
     if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
     const url = new URL(request.url());
-    const pathname = url.pathname.replace(/^\/api(?=\/)/, '');
+    const pathname = url.pathname.replace(/^\/api\/v1(?=\/)/, '');
     const raw = request.postData();
     const entry = { method: request.method(), pathname, authorization: request.headers().authorization, body: raw ? JSON.parse(raw) : undefined, query: url.searchParams, key: request.headers()['idempotency-key'] };
     requests.push(entry);
     const key = `${entry.method} ${pathname}`;
     let status = 200, payload;
     try {
-      if (!url.pathname.startsWith('/api/')) throw new HttpError(404, 'Not found.');
+      if (!url.pathname.startsWith('/api/v1/')) throw new HttpError(404, 'Not found.');
       if (gates.has(key)) await gates.get(key).promise;
       if (failures.has(key)) throw failures.get(key);
       const match = routes.map(([method, pattern, run, signedIn = true]) => ({ method, found: pattern.exec(pathname), run, signedIn })).find(item => item.method === entry.method && item.found);

@@ -46,7 +46,7 @@ export class BrowserApi {
   }
   private async send<T>(path: string, method: string, body: unknown, session: AuthSession | null, idempotencyKey?: string): Promise<Envelope<T>> {
     if (this.closed) throw new ApiError('This workspace has been closed.');
-    const endpoint = `${this.origin}/api${path}`;
+    const endpoint = `${this.origin}/api/v1${path}`;
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (session) headers.Authorization = `Bearer ${session.access_token}`;
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;

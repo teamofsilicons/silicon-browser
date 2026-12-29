@@ -8,11 +8,11 @@ use super::*;
 const UNLISTED: [&str; 7] = [
     "get /healthz",
     "get /readyz",
-    "post /api/auth/attempts",
-    "post /api/auth/attempts/{attempt_id}/exchange",
-    "get /api/sessions/{session_id}/logs",
-    "post /api/sessions/{session_id}/commands",
-    "get /api/openapi.json",
+    "post /api/v1/auth/attempts",
+    "post /api/v1/auth/attempts/{attempt_id}/exchange",
+    "get /api/v1/sessions/{session_id}/logs",
+    "post /api/v1/sessions/{session_id}/commands",
+    "get /api/v1/openapi.json",
 ];
 
 fn routes() -> BTreeSet<String> {
@@ -70,14 +70,14 @@ fn request_examples_are_accepted_by_the_real_types() {
     let example = |method: &str, path: &str| {
         document["paths"][path][method]["requestBody"]["content"]["application/json"]["example"].clone()
     };
-    accepts::<ProfileCreate>(&example("post", "/api/profiles"));
-    accepts::<ProfileUpdate>(&example("patch", "/api/profiles/{profile_id}"));
-    accepts::<ProfileEnd>(&example("post", "/api/profiles/{profile_id}/end"));
-    accepts::<SessionCreate>(&example("post", "/api/sessions"));
-    accepts::<SessionEnd>(&example("post", "/api/sessions/{session_id}/end"));
-    accepts::<LiveRedeemRequest>(&example("post", "/api/sessions/{session_id}/live/redeem"));
-    accepts::<SearchRequest>(&example("post", "/api/search"));
-    accepts::<FetchRequest>(&example("post", "/api/fetch"));
+    accepts::<ProfileCreate>(&example("post", "/api/v1/profiles"));
+    accepts::<ProfileUpdate>(&example("patch", "/api/v1/profiles/{profile_id}"));
+    accepts::<ProfileEnd>(&example("post", "/api/v1/profiles/{profile_id}/end"));
+    accepts::<SessionCreate>(&example("post", "/api/v1/sessions"));
+    accepts::<SessionEnd>(&example("post", "/api/v1/sessions/{session_id}/end"));
+    accepts::<LiveRedeemRequest>(&example("post", "/api/v1/sessions/{session_id}/live/redeem"));
+    accepts::<SearchRequest>(&example("post", "/api/v1/search"));
+    accepts::<FetchRequest>(&example("post", "/api/v1/fetch"));
 }
 
 /// The guide is written by hand, so check what a machine can.
@@ -89,7 +89,7 @@ fn the_guide_names_only_what_exists() {
         let Some((method, path)) = line[3..].split_once('`').and_then(|(name, _)| name.split_once(' ')) else {
             continue;
         };
-        if path.starts_with("/api/") {
+        if path.starts_with("/api/v1/") {
             let shape = |path: &str| {
                 path.split('/')
                     .map(|part| if part.starts_with('{') { "{}" } else { part }.to_owned())
@@ -108,7 +108,7 @@ fn the_guide_names_only_what_exists() {
         let path = path.replace("{profile_id}", "{id}");
         let session = path.replace("{session_id}", "{id}");
         let line = |path: &str| guide.contains(&format!("| `{} {path}` |", method.to_uppercase()));
-        assert!(line(&path) || line(&session) || path == "/api/accounts", "{route} is not in the guide");
+        assert!(line(&path) || line(&session) || path == "/api/v1/accounts", "{route} is not in the guide");
     }
     let server = concat!(
         include_str!("server.rs"),

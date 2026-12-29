@@ -40,7 +40,7 @@ impl Accounts {
             "/.well-known/openid-configuration" => {
                 json!({"issuer": ISSUER, "authorization_endpoint": format!("{ISSUER}/authorize")})
             }
-            "/oauth/introspect" => {
+            "/v1/oauth/introspect" => {
                 self.inspected.lock().unwrap().push(form["token"].clone());
                 if form["token"].ends_with(".slow") {
                     self.go.notified().await;
@@ -52,7 +52,7 @@ impl Accounts {
                     "exp": Utc::now().timestamp() + 900, "kind": "carbon", "id": "c:ada", "membership_id": member,
                     "token_type": "access_token", "scope": "profile"})
             }
-            "/oauth/token" => {
+            "/v1/oauth/token" => {
                 let token = ["slt", "refresh_token", "code"].iter().find_map(|name| form.get(*name)).unwrap().clone();
                 let again = {
                     let mut asked = self.asked.lock().unwrap();
@@ -110,8 +110,8 @@ async fn copy(store: Store, accounts: &str) -> (Router, AppState) {
 
 async fn sign_in(app: &Router, token: &str) -> (StatusCode, String) {
     let (path, field) = match &token[..4] {
-        "slt_" => ("/api/auth/exchange", "short_lived_token"),
-        _ => ("/api/auth/refresh", "refresh_token"),
+        "slt_" => ("/api/v1/auth/exchange", "short_lived_token"),
+        _ => ("/api/v1/auth/refresh", "refresh_token"),
     };
     let (status, _, body) = request(app, "POST", path, None, Some(json!({ field: token }))).await;
     let body: Value = serde_json::from_slice(&body).unwrap();
@@ -153,9 +153,9 @@ async fn a_refused_code_leaves_nothing_behind() {
         ("sac_lost", StatusCode::SERVICE_UNAVAILABLE, 2),
     ] {
         let begin = Some(json!({"identity_kind": "carbon"}));
-        let (_, _, body) = request(&app, "POST", "/api/auth/attempts", None, begin).await;
+        let (_, _, body) = request(&app, "POST", "/api/v1/auth/attempts", None, begin).await;
         let attempt = data(&body);
-        let path = format!("/api/auth/attempts/{}/exchange", attempt["attempt_id"].as_str().unwrap());
+        let path = format!("/api/v1/auth/attempts/{}/exchange", attempt["attempt_id"].as_str().unwrap());
         let payload = json!({"state": attempt["state"], "code": code, "contract_version": 2});
         assert_eq!(request(&app, "POST", &path, None, Some(payload)).await.0, expected, "{code}");
         assert_eq!(places(&store).await, kept, "{code}");
@@ -271,7 +271,7 @@ async fn the_number_of_kept_tokens_has_no_limit_and_old_ones_are_forgotten() {
 }
 
 async fn me(app: &Router, token: &str) -> StatusCode {
-    request(app, "GET", "/api/me", Some((token, "browser")), None).await.0
+    request(app, "GET", "/api/v1/me", Some((token, "browser")), None).await.0
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
