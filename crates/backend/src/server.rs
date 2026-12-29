@@ -725,13 +725,7 @@ fn api_middleware(router: Router, origin: HeaderValue) -> Router {
                     caller == origin || !request.uri.path().starts_with(WEBSITE_SIGN_IN)
                 }))
                 .allow_methods([Method::GET, Method::POST, Method::PATCH])
-                .allow_headers([
-                    AUTHORIZATION,
-                    CONTENT_TYPE,
-                    // Compatibility for cached 1.1 frontends; ignored by authentication.
-                    HeaderName::from_static("x-org-id"),
-                    HeaderName::from_static("idempotency-key"),
-                ])
+                .allow_headers([AUTHORIZATION, CONTENT_TYPE, HeaderName::from_static("idempotency-key")])
                 .expose_headers([
                     HeaderName::from_static("x-sb-auth-rejected"),
                     HeaderName::from_static("x-request-id"),
@@ -766,8 +760,6 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/sessions/{session_id}/end", post(end_session))
         .route("/api/v1/sessions/{session_id}/live", post(live_session))
         .route("/api/v1/sessions/{session_id}/live/redeem", post(redeem_live_session))
-        .route("/api/v1/sessions/{session_id}/logs", get(retired_command_history))
-        .route("/api/v1/sessions/{session_id}/commands", post(retired_command_history))
         .route("/api/v1/sessions/{session_id}/connection", get(session_connection))
         .route("/api/v1/recordings", get(list_recordings))
         .route("/api/v1/recordings/{session_id}", get(get_recording))
@@ -867,15 +859,17 @@ async fn accounts(State(state): State<AppState>) -> impl IntoResponse {
     success(AccountsInfo { app_id: state.identity.app_id().to_owned() })
 }
 
-// Route-local adapters keep already installed 1.1 clients usable during upgrade.
-// New shared contracts never expose a workspace selector or organization.
+/// Every sign-in names the contract it speaks. There is only one, so an unknown number is refused before the token is used.
+fn contract_version(version: Option<u8>) -> Result<(), ApiFailure> {
+    if version.is_some_and(|version| version != 2) {
+        return Err(ApiFailure::field("contract_version", "expected contract version 2"));
+    }
+    Ok(())
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExchangeInput {
-    #[serde(alias = "token")]
     short_lived_token: String,
-    #[serde(default, rename = "org_id")]
-    legacy_partition: Option<String>,
     #[serde(default)]
     contract_version: Option<u8>,
 }
@@ -883,37 +877,15 @@ struct ExchangeInput {
 #[serde(deny_unknown_fields)]
 struct RefreshInput {
     refresh_token: String,
-    #[serde(default, rename = "org_id")]
-    legacy_partition: Option<String>,
     #[serde(default)]
     contract_version: Option<u8>,
-}
-fn legacy_auth_response(session: AuthSession, legacy: bool) -> Result<serde_json::Value, ApiFailure> {
-    let mut value = serde_json::to_value(session)
-        .map_err(|_| ApiFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "could not encode sign-in"))?;
-    if legacy {
-        value
-            .as_object_mut()
-            .expect("AuthSession serializes as an object")
-            .insert("org".into(), serde_json::json!({"id":WORKSPACE,"name":"Browser"}));
-    }
-    Ok(value)
-}
-fn legacy_partition(value: Option<&str>, contract_version: Option<u8>) -> Result<bool, ApiFailure> {
-    if contract_version.is_some_and(|version| version != 2) {
-        return Err(ApiFailure::field("contract_version", "expected contract version 2"));
-    }
-    if value.is_some_and(|partition| partition != WORKSPACE) {
-        return Err(ApiFailure::forbidden("this sign-in is for Browser"));
-    }
-    Ok(contract_version.is_none())
 }
 async fn exchange_auth(
     State(state): State<AppState>,
     payload: Result<Json<ExchangeInput>, JsonRejection>,
 ) -> Result<Response, ApiFailure> {
     let input = json_payload(payload)?;
-    let legacy = legacy_partition(input.legacy_partition.as_deref(), input.contract_version)?;
+    contract_version(input.contract_version)?;
     let request = AuthExchangeRequest { short_lived_token: input.short_lived_token };
     request.validate().map_err(ApiFailure::validation)?;
     let identity = state.identity.clone();
@@ -923,7 +895,7 @@ async fn exchange_auth(
     })
     .await?;
     let session = auth_session(&state, exchanged).await?;
-    let mut response = success(legacy_auth_response(session, legacy)?).into_response();
+    let mut response = success(session).into_response();
     response.headers_mut().insert("cache-control", HeaderValue::from_static("no-store"));
     Ok(response)
 }
@@ -932,7 +904,7 @@ async fn refresh_auth(
     payload: Result<Json<RefreshInput>, JsonRejection>,
 ) -> Result<Response, ApiFailure> {
     let input = json_payload(payload)?;
-    let legacy = legacy_partition(input.legacy_partition.as_deref(), input.contract_version)?;
+    contract_version(input.contract_version)?;
     let request = AuthRefreshRequest { refresh_token: input.refresh_token };
     request.validate().map_err(ApiFailure::validation)?;
     let identity = state.identity.clone();
@@ -942,7 +914,7 @@ async fn refresh_auth(
     })
     .await?;
     let session = auth_session(&state, exchanged).await?;
-    let mut response = success(legacy_auth_response(session, legacy)?).into_response();
+    let mut response = success(session).into_response();
     response.headers_mut().insert("cache-control", HeaderValue::from_static("no-store"));
     Ok(response)
 }
@@ -1528,17 +1500,6 @@ async fn session_connection(
     .into_response();
     response.headers_mut().insert("cache-control", HeaderValue::from_static("no-store"));
     Ok(response)
-}
-
-// No body extractor: legacy command payloads are never read, parsed, or retained.
-async fn retired_command_history() -> impl IntoResponse {
-    (
-        StatusCode::GONE,
-        Json(ApiErrorEnvelope::new(
-            "command_history_removed",
-            "Command reporting and history have been removed. Update silicon-browser.",
-        )),
-    )
 }
 
 async fn list_recordings(
@@ -3047,8 +3008,8 @@ mod tests {
         body: Option<Value>,
     ) -> (StatusCode, HeaderMap, Vec<u8>) {
         let mut builder = Request::builder().method(method).uri(uri);
-        if let Some((bearer, org)) = auth {
-            builder = builder.header(AUTHORIZATION, format!("Bearer {bearer}")).header("x-org-id", org);
+        if let Some((bearer, _)) = auth {
+            builder = builder.header(AUTHORIZATION, format!("Bearer {bearer}"));
         }
         if body.is_some() {
             builder = builder.header(CONTENT_TYPE, "application/json");
@@ -3106,7 +3067,6 @@ mod tests {
                     .uri("/api/v1/me")
                     .header("origin", "https://browser.example")
                     .header(AUTHORIZATION, "Bearer oat_expired")
-                    .header("x-org-id", "browser")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -3132,7 +3092,7 @@ mod tests {
                         .uri("/api/v1/profiles")
                         .header("origin", "https://browser.example")
                         .header("access-control-request-method", method)
-                        .header("access-control-request-headers", "authorization,content-type,x-org-id")
+                        .header("access-control-request-headers", "authorization,content-type")
                         .body(Body::empty())
                         .unwrap(),
                 )
@@ -3143,7 +3103,7 @@ mod tests {
             let methods = response.headers()["access-control-allow-methods"].to_str().unwrap();
             assert!(methods.split(',').any(|value| value.trim() == method));
             let headers = response.headers()["access-control-allow-headers"].to_str().unwrap();
-            for name in ["authorization", "content-type", "x-org-id"] {
+            for name in ["authorization", "content-type"] {
                 assert!(headers.split(',').any(|value| value.trim() == name));
             }
             assert!(!headers.contains('*'));
@@ -3338,7 +3298,6 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(headers["cache-control"], "no-store");
         assert_eq!(data(&body)["identity"]["id"], "8HV");
-        assert_eq!(data(&body)["org"], json!({"id":"browser","name":"Browser"}));
         assert_eq!(request(&fixture.app, "POST", &path, None, Some(payload)).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(
             request(&fixture.app, "POST", "/api/v1/auth/attempts", None, Some(json!({"identity_kind":"silicon"})))
@@ -3370,7 +3329,7 @@ mod tests {
             "sar_uncertain",
             IdentityError::Upstream { kind: UpstreamFailure::Transport, request_id: None, retry_after: None },
         );
-        let refresh = json!({"refresh_token":"sar_uncertain","org_id":"browser"});
+        let refresh = json!({"refresh_token":"sar_uncertain"});
         assert_eq!(
             request(&fixture.app, "POST", "/api/v1/auth/refresh", None, Some(refresh.clone())).await.0,
             StatusCode::SERVICE_UNAVAILABLE
@@ -3404,65 +3363,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn auth_contract_is_org_free_with_narrow_legacy_exchange_and_refresh_adapters() {
+    async fn sign_in_has_one_contract_and_a_wrong_one_uses_up_no_token() {
         let fixture = fixture().await;
-        for variant in 0..3 {
-            let legacy = variant != 2;
-            for refresh in [false, true] {
-                let token = format!("{}contract_{variant}", if refresh { "sar_" } else { "slt_" });
-                let exchanged = ExchangedAuth {
-                    access_token: "header.payload.signature".into(),
-                    refresh_token: "sar_rotated".into(),
-                    identity: principal("0080c488-a9e9-4c22-aa91-1c7a639f1d7b", IdentityKind::Silicon, false),
-                    scope: "profile".into(),
-                };
-                if refresh {
-                    fixture.identity.allow_refresh(&token, exchanged);
-                } else {
-                    fixture.identity.allow_exchange(&token, exchanged);
-                }
-                let (path, field) = if refresh {
-                    ("/api/v1/auth/refresh", "refresh_token")
-                } else {
-                    ("/api/v1/auth/exchange", "short_lived_token")
-                };
-                let mut payload = json!({field:token});
-                if variant == 1 {
-                    payload["org_id"] = json!("browser");
-                }
-                if variant == 2 {
-                    payload["contract_version"] = json!(2);
-                }
-                let (status, headers, body) = request(&fixture.app, "POST", path, None, Some(payload)).await;
-                assert_eq!(status, StatusCode::OK);
-                assert_eq!(headers["cache-control"], "no-store");
-                assert_eq!(data(&body).get("org").is_some(), legacy);
-                assert!(data(&body).get("org_id").is_none());
-            }
-        }
-        let payload = json!({"short_lived_token":"slt_wrong_partition","org_id":"other"});
-        assert_eq!(
-            request(&fixture.app, "POST", "/api/v1/auth/exchange", None, Some(payload)).await.0,
-            StatusCode::FORBIDDEN
-        );
-        let claimed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts_token_operations")
-            .fetch_one(fixture.store.pool())
-            .await
-            .unwrap();
-        assert_eq!(claimed, 6, "invalid legacy input must not consume credentials");
-        for (path, body) in [
-            ("/api/v1/auth/exchange", json!({"short_lived_token":"slt_invalid_version","contract_version":1})),
-            ("/api/v1/auth/refresh", json!({"refresh_token":"sar_invalid_version","contract_version":3})),
+        for (path, field, token) in [
+            ("/api/v1/auth/exchange", "short_lived_token", "slt_contract"),
+            ("/api/v1/auth/refresh", "refresh_token", "sar_contract"),
         ] {
-            assert_eq!(request(&fixture.app, "POST", path, None, Some(body)).await.0, StatusCode::BAD_REQUEST);
+            let exchanged = ExchangedAuth {
+                access_token: "header.payload.signature".into(),
+                refresh_token: "sar_rotated".into(),
+                identity: principal("0080c488-a9e9-4c22-aa91-1c7a639f1d7b", IdentityKind::Silicon, false),
+                scope: "profile".into(),
+            };
+            if field == "refresh_token" {
+                fixture.identity.allow_refresh(token, exchanged);
+            } else {
+                fixture.identity.allow_exchange(token, exchanged);
+            }
+            for wrong in [
+                json!({field: token, "contract_version": 1}),
+                json!({field: token, "contract_version": 3}),
+                json!({field: token, "contract_version": 2, "org_id": "browser"}),
+                json!({"token": token}),
+            ] {
+                assert_eq!(request(&fixture.app, "POST", path, None, Some(wrong)).await.0, StatusCode::BAD_REQUEST);
+            }
+            let claimed: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM accounts_token_operations WHERE operation = $1")
+                    .bind(path.rsplit('/').next().unwrap())
+                    .fetch_one(fixture.store.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(claimed, 0, "a refused request must not use up the token");
+            let body = json!({field: token, "contract_version": 2});
+            let (status, headers, body) = request(&fixture.app, "POST", path, None, Some(body)).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(headers["cache-control"], "no-store");
+            assert!(data(&body).get("org").is_none() && data(&body).get("org_id").is_none());
         }
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounts_token_operations")
-                .fetch_one(fixture.store.pool())
-                .await
-                .unwrap(),
-            claimed
-        );
     }
 
     #[tokio::test]
@@ -3562,7 +3500,7 @@ mod tests {
             "POST",
             "/api/v1/auth/exchange",
             None,
-            Some(json!({"short_lived_token":"slt_single_use","org_id":"browser"})),
+            Some(json!({"short_lived_token":"slt_single_use"})),
         )
         .await;
         assert_eq!(status, StatusCode::OK);

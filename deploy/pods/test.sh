@@ -39,7 +39,7 @@ run() {
 }
 
 # shellcheck disable=SC2086 # nothing, or one word
-run "One copy" 7 two-copies.sh one
+run "One copy" 6 two-copies.sh one
 run "API" 400 api-test.sh $quick
 run "Two copies" 5 two-copies.sh two
 printf '\n== Results\n%s' "$results"

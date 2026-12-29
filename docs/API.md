@@ -518,8 +518,8 @@ is 1.25 USD.
 ## Versions
 
 New fields, operations and error codes can appear in `v1`. Nothing is removed from it
-or changes its meaning without a new version. `/sessions/{id}/commands` and
-`/sessions/{id}/logs` were removed for privacy and answer `410 command_history_removed`:
+or changes its meaning without a new version.
+
 Browser does not see or keep what you do in a browser.
 
 ## Ideas for interfaces

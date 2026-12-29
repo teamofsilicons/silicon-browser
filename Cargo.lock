@@ -1412,7 +1412,6 @@ version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b1f111c8c41e7c61a49cd34e44c7619462967221a6443b0ec299e0ac30cfb9b1"
 dependencies = [
- "cc",
  "pkg-config",
  "vcpkg",
 ]
@@ -2392,7 +2391,6 @@ dependencies = [
  "shell-words",
  "silicon-browser-shared",
  "tempfile",
- "thiserror",
  "ureq",
  "url",
  "uuid",
@@ -2461,20 +2459,6 @@ dependencies = [
  "uuid",
  "webpki-roots",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "silicon-browser-move-data"
-version = "3.2.0"
-dependencies = [
- "futures-util",
- "hex",
- "sha2 0.11.0",
- "silicon-browser-shared",
- "sqlx",
- "tempfile",
- "tokio",
- "uuid",
 ]
 
 [[package]]

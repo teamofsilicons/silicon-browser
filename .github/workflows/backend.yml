@@ -1,4 +1,4 @@
-# All backend checks: the Rust tests, then the image with every API call, restarts, `migrate` and `move-data`.
+# All backend checks: the Rust tests, then the image with every API call, restarts and `migrate`.
 # On main the shared deploy workflow follows. It deploys nothing until the variable SILICON_DEPLOYS is on.
 name: Backend
 

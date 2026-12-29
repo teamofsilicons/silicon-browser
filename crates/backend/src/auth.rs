@@ -68,7 +68,6 @@ macro_rules! redacted_debug { ($($ty:ty),*) => {$ (impl fmt::Debug for $ty {
 redacted_debug!(ExchangedAuth, ExchangeRequest, RefreshRequest, CodeExchangeRequest);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IdentityCapability {
-    RevokeApplicationToken,
     HostedSignIn,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,9 +121,6 @@ pub trait IdentityProvider: Send + Sync {
     async fn identify(&self, bearer: &str) -> Result<PrincipalIdentity, IdentityError>;
     async fn exchange_short_lived_token(&self, request: ExchangeRequest) -> Result<ExchangedAuth, IdentityError>;
     async fn refresh(&self, request: RefreshRequest) -> Result<ExchangedAuth, IdentityError>;
-    async fn revoke_application_token(&self, _token: &str, _idempotency_key: &str) -> Result<(), IdentityError> {
-        Err(IdentityError::CapabilityUnavailable(IdentityCapability::RevokeApplicationToken))
-    }
 }
 #[derive(Clone)]
 pub struct AccountsIdentityProvider {
@@ -459,14 +455,6 @@ impl IdentityProvider for AccountsIdentityProvider {
             cache.invalidate();
         }
         result
-    }
-    async fn revoke_application_token(&self, token: &str, _: &str) -> Result<(), IdentityError> {
-        self.published().await?;
-        let _: serde_json::Value = self.post("v1/oauth/revoke", &[("token", token)]).await?;
-        if let Some(cache) = &self.cache {
-            cache.invalidate();
-        }
-        Ok(())
     }
 }
 fn authorization_url(mut page: Url, app: &str, redirect: &str, state: &str, challenge: &str) -> String {

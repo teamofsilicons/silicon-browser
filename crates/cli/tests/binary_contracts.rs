@@ -1011,67 +1011,6 @@ fn one_cli_invocation_reuses_its_own_recovery_for_later_metadata_requests() {
 
 #[cfg(unix)]
 #[test]
-fn queued_telemetry_from_previous_releases_is_discarded_without_delivery() {
-    use std::os::unix::fs::PermissionsExt;
-    let server = StubServer::start(vec![connection_response()]);
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("state");
-    let runner = root.path().join("controller");
-    let calls = root.path().join("calls");
-    fs::write(&runner, "#!/bin/sh\nprintf 'action\\n' >> \"$TEST_ACTION_COUNT\"\nprintf 'completed locally'\n")
-        .unwrap();
-    fs::set_permissions(&runner, fs::Permissions::from_mode(0o700)).unwrap();
-    for run in 0..2 {
-        isolated_sb(&home, &server.base_url)
-            .env("SB_CONTROLLER_BIN", &runner)
-            .env("TEST_ACTION_COUNT", &calls)
-            .args(["run", "session-1", "snapshot"])
-            .assert()
-            .success()
-            .stdout("completed locally")
-            .stderr("");
-        let runtime = partition_state(&home, &server.base_url).parent().unwrap().join("runtime");
-        let directory = fs::read_dir(&runtime).unwrap().next().unwrap().unwrap().path();
-        if run == 0 {
-            let report = directory.join("report-pending.json");
-            fs::write(
-                &report,
-                serde_json::to_vec(&json!({
-                    "session_id": "session-1",
-                    "report": {
-                        "command_id": "0198faf8-d608-7306-a9a0-4be9ad68dd1f",
-                        "command": "fill @e1 private-arguments", "flags": [],
-                        "started_at": "2026-09-05T00:00:00Z", "finished_at": "2026-09-05T00:00:01Z",
-                        "exit_code": 0, "truncated": false
-                    }
-                }))
-                .unwrap(),
-            )
-            .unwrap();
-            fs::set_permissions(&report, fs::Permissions::from_mode(0o600)).unwrap();
-            let old_login = runtime.join("previous-login");
-            fs::create_dir(&old_login).unwrap();
-            fs::set_permissions(&old_login, fs::Permissions::from_mode(0o700)).unwrap();
-            fs::write(old_login.join("report-pending.json"), b"older login command").unwrap();
-            fs::write(old_login.join("connection-preserved.json"), b"keep connection cache").unwrap();
-        } else {
-            for directory in fs::read_dir(&runtime).unwrap() {
-                assert!(!directory.unwrap().path().join("report-pending.json").exists());
-            }
-            assert_eq!(
-                fs::read(runtime.join("previous-login/connection-preserved.json")).unwrap(),
-                b"keep connection cache"
-            );
-        }
-    }
-    let requests = server.finish();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].path, "/api/v1/sessions/session-1/connection");
-    assert_eq!(fs::read_to_string(calls).unwrap(), "action\naction\n");
-}
-
-#[cfg(unix)]
-#[test]
 fn backend_override_never_reuses_another_issuers_stored_credentials() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("state");

@@ -81,12 +81,9 @@ default. Use Postgres 18, like our tests.
   cannot be read.
 
 Records from the time before Postgres are in a SQLite file. An address which starts with
-`sqlite:` is refused. [Browser as pods](../deploy/pods/README.md#move-the-old-records)
-describes how to copy them, once, with `move-data`. The move needs a file from Browser
-3.2.0 with permanent account IDs. The command `--migrate-account-uuids` for older files is
-no longer part of the server; use release 3.2.0 for it, as in
-[the account cutover](ACCOUNT_UUID_CUTOVER.md). Never point Browser at the earlier IAM
-database: ownership is never guessed from a `c:` or `si:` name.
+`sqlite:` is refused; [Old records](../deploy/pods/README.md#old-records) says what to do with
+such a file. Never point Browser at the earlier IAM database: ownership is never guessed from
+a `c:` or `si:` name.
 
 ### Several copies
 

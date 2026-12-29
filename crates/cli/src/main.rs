@@ -793,12 +793,12 @@ fn setup(
 
     // Verify the exact access token before installing anything or printing success.
     let mut setup_client = client_for_setup(state, exchanged)?;
-    let identity = match validate_setup_client(&setup_client) {
+    let identity = match setup_client.me() {
         Ok(identity) => identity,
         Err(_) if can_replace_auth && !exchanged => {
             exchange_setup_token(state, home)?;
             setup_client = client_for_setup(state, true)?;
-            validate_setup_client(&setup_client)?
+            setup_client.me()?
         }
         Err(error) => return Err(error.into()),
     };
@@ -911,13 +911,9 @@ fn exchange_setup_token_value(
     let auth = Client::exchange_with_transport(
         state.backend_url.clone(),
         &AuthExchangeRequest { short_lived_token },
-        std::sync::Arc::new(transport(state)?),
+        std::sync::Arc::new(transport()?),
     )?;
     apply_auth_session(state, home, auth)
-}
-
-fn validate_setup_client(client: &Client) -> Result<Identity, silicon_browser::Error> {
-    client.me()
 }
 
 fn apply_auth_session(
@@ -1197,12 +1193,12 @@ fn client(state: &State) -> Result<Client, Box<dyn std::error::Error>> {
     client_with_token(state, &token)
 }
 
-fn transport(_state: &State) -> Result<silicon_browser::HttpTransport, silicon_browser::Error> {
+fn transport() -> Result<silicon_browser::HttpTransport, silicon_browser::Error> {
     Ok(silicon_browser::HttpTransport::default())
 }
 
 fn client_with_token(state: &State, token: &str) -> Result<Client, Box<dyn std::error::Error>> {
-    let mut transport = transport(state)?;
+    let mut transport = transport()?;
     if !State::has_environment_access_token() && state.stored_token() == Some(token) {
         let home = state::home_for_backend(&default_home(), &state.backend_url)?;
         let backend = state.backend_url.clone();
@@ -1265,7 +1261,7 @@ fn recover_rejected_access(
     let session = Client::refresh_with_transport(
         backend,
         &AuthRefreshRequest { refresh_token: refresh.clone() },
-        std::sync::Arc::new(transport(&current)?),
+        std::sync::Arc::new(transport()?),
     )?;
     if Some(session.identity.id.as_str()) != identity {
         return Err("refresh returned a different identity; sign in again".into());
@@ -1322,7 +1318,7 @@ fn refresh_if_needed(state: &mut State, home: &std::path::Path) -> Result<(), Bo
     let session = Client::refresh_with_transport(
         current.backend_url.clone(),
         &AuthRefreshRequest { refresh_token: refresh_token.clone() },
-        std::sync::Arc::new(transport(&current)?),
+        std::sync::Arc::new(transport()?),
     )?;
     if current.identity_id.as_deref().is_some_and(|id| account_id(id, "identity").is_ok() && id != session.identity.id)
     {
@@ -1879,7 +1875,7 @@ mod tests {
             transport.clone(),
         )
         .unwrap();
-        assert_eq!(validate_setup_client(&allowed).unwrap().id, "11111111-1111-4111-8111-111111111113");
+        assert_eq!(allowed.me().unwrap().id, "11111111-1111-4111-8111-111111111113");
 
         let denied = Client::with_transport(
             "https://backend.example",
@@ -1887,7 +1883,7 @@ mod tests {
             transport.clone(),
         )
         .unwrap();
-        let error = validate_setup_client(&denied).unwrap_err();
+        let error = denied.me().unwrap_err();
         assert!(error.to_string().contains("token cannot access identity"));
 
         let requests = transport.0.lock().unwrap();

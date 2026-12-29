@@ -47,7 +47,6 @@ impl Runtime {
                 .ok_or_else(|| io::Error::other("no local authentication binding"))?;
         let runtime = home.join("runtime");
         state::secure_home(&runtime, true)?;
-        discard_legacy_reports(&runtime)?;
         let directory = runtime.join(hash(&["browser", &credential]));
         state::secure_home(&directory, true)?;
         Ok(Self { directory })
@@ -234,28 +233,6 @@ fn remove_file(path: &Path) -> io::Result<()> {
     }
 }
 
-// Older releases queued command reports here. Discard them without opening their contents.
-fn discard_legacy_reports(runtime: &Path) -> io::Result<()> {
-    for entry in fs::read_dir(runtime)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
-        }
-        let directory = entry.path();
-        state::secure_home(&directory, false)?;
-        for entry in fs::read_dir(&directory)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name == "reports.lock"
-                || name.starts_with("report-") && (name.ends_with(".json") || name.ends_with(".tmp"))
-            {
-                remove_file(&entry.path())?;
-            }
-        }
-    }
-    Ok(())
-}
 fn hash(values: &[&str]) -> String {
     let mut digest = Sha256::new();
     for value in values {
@@ -318,33 +295,6 @@ pub fn controller_binary() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn upgrading_discards_queued_command_reports() {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().join("state");
-        let state = State::update(&home, |state| {
-            state.credential_generation = Some("existing-login".into());
-        })
-        .unwrap();
-        state::secure_home(&home.join("runtime"), true).unwrap();
-        let previous_directory = home.join("runtime").join(hash(&["browser", "existing-login"]));
-        state::secure_home(&previous_directory, true).unwrap();
-        let report = previous_directory.join("report-pending.json");
-        fs::write(&report, b"previous version report").unwrap();
-        let connection = previous_directory.join("connection-existing.json");
-        fs::write(&connection, b"cached connection").unwrap();
-        let unrelated = root.path().join("unrelated");
-        fs::create_dir(&unrelated).unwrap();
-        fs::write(unrelated.join("report-private.json"), b"unrelated file").unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&unrelated, home.join("runtime/linked-directory")).unwrap();
-        let runtime = Runtime::new(&home, &state).unwrap();
-        assert_eq!(runtime.directory, previous_directory);
-        assert!(!report.exists());
-        assert_eq!(fs::read(connection).unwrap(), b"cached connection");
-        assert_eq!(fs::read(unrelated.join("report-private.json")).unwrap(), b"unrelated file");
-    }
 
     #[test]
     fn stale_connection_identity_is_refetched() {

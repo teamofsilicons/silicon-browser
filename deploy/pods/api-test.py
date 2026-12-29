@@ -497,16 +497,12 @@ def signing_in():
            {"identity": {"id": IDS["dora"], "name": DORA, "kind": "carbon"}})
     expect(ask((dora.data or {}).get("access_token"), "GET", "/me", copy=1), NORMAL,
            "and is known on the other copy", 200, {"id": IDS["dora"], "name": DORA})
-    old = ask(None, "POST", exchange, {"token": f"slt_alice-{uuid.uuid4()}", "org_id": "browser"})
-    expect(old, NORMAL, "an older program still gets its form", 200, {"org": {"id": "browser", "name": "Browser"}})
     expect(ask(None, "POST", exchange, {"short_lived_token": "wrong", "contract_version": 2}), WRONG,
            "a token of another kind", 400, "invalid_request")
     expect(ask(None, "POST", exchange, {"short_lived_token": f"slt_nobody-{uuid.uuid4()}", "contract_version": 2}),
            WRONG, "a token which Accounts does not know", 401, "unauthenticated")
     expect(ask(None, "POST", exchange, {"short_lived_token": "slt_bob-x", "contract_version": 3}), WRONG,
            "an unknown contract version", 400, "invalid_request")
-    expect(ask(None, "POST", exchange, {"short_lived_token": "slt_bob-x", "org_id": "other"}), WRONG,
-           "a sign-in for something else", 403, "forbidden")
     token = f"slt_bob-{uuid.uuid4()}"
     calls = [lambda copy=copy: ask(None, "POST", exchange, {"short_lived_token": token, "contract_version": 2},
                                    copy=copy) for copy in (0, 1)]
@@ -1100,14 +1096,6 @@ def a_character_which_postgres_cannot_keep():
         kept = method == "GET" and "?" in path and answer.status == 200 and answer.data == []
         fact(answer.status in (400, 404) or kept, covered(answer, WRONG), f"a NUL in {path if body is None else body}",
              "400, 404 or an empty list", answer)
-
-
-def removed_operations():
-    for method, path in [("GET", f"/sessions/{NOT_THERE}/logs"), ("POST", f"/sessions/{NOT_THERE}/commands")]:
-        answer = ask(None, method, path, b"private" if method == "POST" else None)
-        name = covered(answer, NORMAL)
-        fact((answer.status, answer.error.get("code")) == (410, "command_history_removed"), name, "says it is gone",
-             "410 command_history_removed", answer)
 
 
 def accounts_fails():
@@ -1721,7 +1709,6 @@ def main():
     section(reading_the_web)
     section(a_record_which_makes_no_sense)
     section(a_character_which_postgres_cannot_keep)
-    section(removed_operations)
     if ready_later:
         section(ready_later)
     stopped = section(ran_out) if ran_out else None

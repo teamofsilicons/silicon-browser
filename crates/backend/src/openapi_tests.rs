@@ -4,14 +4,12 @@ use std::path::Path;
 use super::*;
 
 /// Routes which are not for other programs: two health checks, the website's own sign-in,
-/// two removed routes which answer 410, and this document.
-const UNLISTED: [&str; 7] = [
+/// and this document.
+const UNLISTED: [&str; 5] = [
     "get /healthz",
     "get /readyz",
     "post /api/v1/auth/attempts",
     "post /api/v1/auth/attempts/{attempt_id}/exchange",
-    "get /api/v1/sessions/{session_id}/logs",
-    "post /api/v1/sessions/{session_id}/commands",
     "get /api/v1/openapi.json",
 ];
 

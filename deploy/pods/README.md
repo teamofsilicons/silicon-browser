@@ -7,13 +7,12 @@ keeps nothing for itself: all records are in Postgres, all videos are in S3.
 
 | File | What it is |
 |---|---|
-| `Dockerfile` | The image: `/server`, `/move-data`, certificates, and nothing else. No shell, no Node |
+| `Dockerfile` | The image: `/server`, certificates, and nothing else. No shell, no Node |
 | `deploy/pod.yaml` | What the server needs: settings, secrets, rights, size |
 | `deploy/pods/test.sh` | Runs all tests against a finished image |
-| `deploy/pods/two-copies.sh` | One copy with its restarts, two copies together, and the move of old records |
+| `deploy/pods/two-copies.sh` | One copy with its restarts, and two copies together |
 | `deploy/pods/api-test.sh` | Calls every API route on two copies |
 | `deploy/pods/stand-ins.py` | Plays Accounts, Browser Use, TinyFish, S3 and Lambda for tests |
-| `crates/move-data` | Copies the old SQLite records to Postgres, once |
 
 ## Test an image
 
@@ -62,36 +61,11 @@ little older:
 
 - `/server migrate` prepares the database. Run it once before each update, not from every copy.
 - `/server serve` is the server, on port 8080. `/healthz` says that it runs, `/readyz` that its database answers.
-- `/move-data --from /path/old.db` copies the old records, `--check` only compares.
 
-## Move the old records
+## Old records
 
-1. `/server migrate` on an empty Postgres database.
-2. Stop the old server. Records written after the copy would stay behind, and `move-data` stops when it notices that.
-3. `SB_DATABASE_URL=postgres://... /move-data --from /path/old.db`
-4. It prints a line with the count and SHA-256 of each table when both sides are equal, and ends with 0. After an
-   error nothing was copied, because it all happens in one transaction. Only if the connection breaks at the very
-   last moment, it says that it does not know. Then run it again.
-5. Only then start the new server. If it runs earlier, it writes records of its own, and `move-data` stops at the first
-   one. Then take a new empty database.
-
-What to know:
-
-- The old file is never changed. Best is to give a copy made with SQLite's own `.backup`: it is one complete file, and
-  its folder may be read-only.
-- The image has no shell. Mount the folder with the file. User 65532 must be allowed to read it.
-- If you give the server's own file, run `move-data` as the user that owns it. SQLite puts two small files next to it
-  (`-shm`, `-wal`), and if they belong to another user, the old server may not open its database again.
-- If there is a `-wal` file next to the old file, it belongs to it. Copying only the main file loses records.
-- Running it again is safe. It adds what is missing, and never changes or deletes a row in Postgres. A row that is
-  different, or that only Postgres has, stops it. So it fails after the new server has started: that one writes too.
-- An error names the table, the column and the row, counted in the order of the primary key. It never prints a value.
-  Find row 3 with `SELECT ... ORDER BY the key LIMIT 1 OFFSET 2`.
-- Encrypted values are copied as they are, and the program asks for no key. **The final pods need exactly the same
-  `SB_ENCRYPTION_KEY` as the old server.** With another key the saved links and running browsers cannot be read any
-  more. A practice copy may have another key.
-- There are no files to move. The server never kept files on its disk: paths and links in old recordings are places in
-  Briefcase, and today's videos are in S3 already.
+Until 26 December 2026 the records were in a SQLite file. They were copied once, and the program for it is no longer in
+the image. Whoever finds another old file builds `move-data` from commit `26aef62`, and reads this section there.
 
 ## What the server does by itself
 
@@ -122,7 +96,7 @@ out to the internet and these settings instead of the real ones:
 - **At most 5 connections to Postgres per copy**, and one of them only listens to messages. Change it with
   `SB_DATABASE_CONNECTIONS`.
 - **The connection to Postgres is encrypted and checked.** The address ends with
-  `?sslmode=verify-full&sslrootcert=/certificates/rds.pem`, for the server and for `/move-data`. With a wrong
+  `?sslmode=verify-full&sslrootcert=/certificates/rds.pem`. With a wrong
   certificate or a wrong name nothing starts.
 - **Plain http works only for 127.0.0.1.** That is why the test puts all containers into one network.
 
@@ -137,5 +111,3 @@ out to the internet and these settings instead of the real ones:
 Measured on 26 December 2026 with GitHub's ARM machines:
 
 - The image has 54 MB. A copy with nothing to do uses 4 MB of memory.
-- `move-data` copied and compared 201,000 rows (90 MB) in 20 seconds with 8 MB of memory. Try it again with
-  `bash deploy/pods/two-copies.sh IMAGE move 20000`.
