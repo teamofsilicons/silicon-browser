@@ -5,7 +5,6 @@ mod state;
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
-use chrono::NaiveDate;
 use clap::{Args, Parser, Subcommand};
 use silicon_browser::shared::endpoints::{BROWSER_BACKEND_URL, BROWSER_BACKEND_URL_VAR, BROWSER_URL, refuse_renamed};
 use silicon_browser::shared::*;
@@ -31,34 +30,46 @@ const DISCOVERY_HELP: &str = r#"Search & fetch — use this for read-heavy work.
 
 Search returns ranked URLs. Fetch renders pages and returns text; images are not fetched."#;
 
-const MANAGED_RUN_HELP: &str = r#"Run browser commands in an active managed session.
+const MANAGED_RUN_HELP: &str = r#"Run one browser command in a session: browser run SESSION "COMMAND"
 
-  browser run {sessionid} "open https://example.com"
-  browser run {sessionid} "snapshot -i"
-  browser run {sessionid} "click @e1"
-  browser run {sessionid} "fill @e2 'hello world'"
-  browser run {sessionid} "get text @e3"
-  browser run {sessionid} "wait --text 'Complete'"
+  browser run SESSION "open https://example.com"
+  browser run SESSION "snapshot -i"          what can be clicked or filled, each with a ref like @e1
+  browser run SESSION "click @e1"
+  browser run SESSION "fill @e2 'hello world'"
+  browser run SESSION "get text @e3"
 
-Useful categories:
-  navigate       open, back, forward, reload
-  inspect        snapshot, get, is
-  interact       click, fill, type, select, check, press, scroll
-  wait/evaluate  wait, eval
+Take a new snapshot after the page changed: old refs may be gone. Everywhere below, SEL is a ref or a CSS selector.
 
-Connection and session lifecycle are managed by Silicon Browser.
-Screenshots, PDFs and local recordings write to your machine. Uploads transfer local file bytes.
-Downloads support same-origin HTTP links and blob/data links. Button/script/POST downloads,
-cross-origin frames, `wait --download` and `--download-path` are unsupported.
-Use `browser session end {sessionid} --note "..."` instead of `close`.
-Run `browser setup` to install the pinned runner and unlock its version-matched action help."#;
+Pages     open URL, back, forward, reload, tab [new|list|close|N]
+Read      snapshot [-i] [-s SEL] [-d DEPTH]   the page as text
+          get text|html|value|count SEL, get attr SEL NAME, get url, get title
+          is visible|enabled|checked SEL
+Act       click SEL, dblclick SEL, hover SEL, focus SEL, press KEY (Enter, Tab, Control+a)
+          fill SEL TEXT (replaces), type SEL TEXT (adds), select SEL VALUE, check SEL, uncheck SEL
+          scroll up|down|left|right [PX], scrollintoview SEL, drag FROM TO
+          find role|text|label|placeholder|testid VALUE click|fill|check [TEXT]
+Wait      wait SEL, wait MILLISECONDS, wait --text TEXT, wait --url PATTERN, wait --load networkidle
+Script    eval JAVASCRIPT, console, errors, network requests [--filter TEXT]
+Several   batch "open https://example.com" "snapshot -i"
+
+Files are on your machine:
+  screenshot [PATH] [--full], pdf PATH, record start PATH, record stop
+  upload SEL FILES...    for file inputs in the page or in frames of the same site
+  download SEL PATH      for links of the same site, blob and data links. Not for buttons, scripts and forms
+
+A snapshot is cut after 20,000 characters and says so. Then use -s SEL for one part, or --max-output CHARS for
+more. Add --json for the whole answer as JSON.
+
+End a session with `browser session end SESSION --note "..."`, not with `close`.
+Every command and option: browser run --help --all
+Not installed yet: browser setup"#;
 
 #[derive(Parser, Debug)]
 #[command(
     name = "browser",
     version,
     about = "Managed remote browsers and fast web discovery",
-    long_about = format!("Silicon Browser has two daily paths:\n  remote-browser   interaction-heavy work in an authenticated browser\n  search-and-fetch read-heavy research without a browser session\n\nRun `browser --help remote-browser` or `browser --help search-and-fetch` for the shortest useful flow.\n\nSource: https://github.com/unlikefraction/silicon-browser\nDocs: {BROWSER_URL}/docs\nRust crate: https://crates.io/crates/silicon-browser"),
+    long_about = format!("Silicon Browser has two daily paths:\n  remote-browser   interaction-heavy work in an authenticated browser\n  search-and-fetch read-heavy research without a browser session\n\nRun `browser --help remote-browser` or `browser --help search-and-fetch` for the shortest useful flow.\n\nSource: https://github.com/teamofsilicons/silicon-browser\nDocs: {BROWSER_URL}/docs\nRust crate: https://crates.io/crates/silicon-browser"),
     disable_help_subcommand = true,
     arg_required_else_help = false
 )]
@@ -304,9 +315,6 @@ enum UsageCommand {
 #[derive(Args, Debug)]
 struct SearchArgs {
     query: String,
-    /// Search currently supports only `web`; `news` and `research` are rejected.
-    #[arg(long = "type", value_enum, default_value = "web")]
-    search_type: SearchTypeArg,
     #[arg(long, value_delimiter = ',')]
     include_domains: Vec<String>,
     #[arg(long, value_delimiter = ',')]
@@ -315,40 +323,8 @@ struct SearchArgs {
     location: Option<String>,
     #[arg(long)]
     language: Option<String>,
-    /// Currently unsupported by the search service.
-    #[arg(long = "recency")]
-    recency_minutes: Option<u64>,
-    /// Currently unsupported by the search service.
-    #[arg(long, value_parser = cli_date)]
-    after: Option<NaiveDate>,
-    /// Currently unsupported by the search service.
-    #[arg(long, value_parser = cli_date)]
-    before: Option<NaiveDate>,
-    /// Currently unsupported by the search service.
-    #[arg(long)]
-    pub_year_min: Option<i32>,
-    /// Currently unsupported by the search service.
-    #[arg(long)]
-    pub_year_max: Option<i32>,
     #[arg(long, default_value_t = 0)]
     page: u8,
-}
-
-#[derive(Clone, Copy, Debug, clap::ValueEnum)]
-enum SearchTypeArg {
-    Web,
-    News,
-    Research,
-}
-
-impl From<SearchTypeArg> for SearchType {
-    fn from(value: SearchTypeArg) -> Self {
-        match value {
-            SearchTypeArg::Web => Self::Web,
-            SearchTypeArg::News => Self::News,
-            SearchTypeArg::Research => Self::Research,
-        }
-    }
 }
 
 #[derive(Args, Debug)]
@@ -362,18 +338,6 @@ struct FetchArgs {
     links: bool,
     #[arg(long)]
     image_links: bool,
-    /// Currently unsupported by the search service.
-    #[arg(long = "ttl")]
-    ttl_seconds: Option<u64>,
-    /// Currently unsupported by the search service.
-    #[arg(long = "timeout")]
-    timeout_ms: Option<u64>,
-    /// Currently unsupported by the search service.
-    #[arg(long, value_delimiter = ',')]
-    include_selectors: Vec<String>,
-    /// Currently unsupported by the search service.
-    #[arg(long, value_delimiter = ',')]
-    exclude_selectors: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
@@ -398,6 +362,10 @@ fn main() -> ExitCode {
     if let Some(code) = special_help(&raw) {
         return code;
     }
+    if let Some(answer) = removed_option(&raw) {
+        eprintln!("browser: {answer}");
+        return ExitCode::from(2);
+    }
     let cli = Cli::parse_from(parse_arguments(&raw));
     match execute(cli) {
         Ok(()) => ExitCode::SUCCESS,
@@ -406,6 +374,34 @@ fn main() -> ExitCode {
             ExitCode::from(error_exit_code(error.as_ref()))
         }
     }
+}
+
+/// Options which 4.0 no longer has, and what to use now. They never did anything: the service refused them.
+fn removed_option(raw: &[String]) -> Option<String> {
+    let mut words = raw.iter().skip(1).skip_while(|word| word.as_str() == "--json");
+    let command = words.next()?;
+    let mut words = words.take_while(|word| word.as_str() != "--").peekable();
+    while let Some(word) = words.next() {
+        let (option, value) = word.split_once('=').map_or((word.as_str(), None), |(name, value)| (name, Some(value)));
+        let instead = match (command.as_str(), option) {
+            ("search", "--type") => match value.or_else(|| words.peek().map(|next| next.as_str())) {
+                Some("web") => "Leave it out: every search is a web search",
+                _ => "Put the word into the query, for example \"browser news\"",
+            },
+            ("search", "--recency" | "--after" | "--before") => {
+                "Put the time into the query, for example \"rust release December 2026\""
+            }
+            ("search", "--pub-year-min" | "--pub-year-max") => "Put the year into the query",
+            ("fetch", "--ttl") => "Leave it out: you cannot choose how old a page may be",
+            ("fetch", "--timeout") => "Leave it out: fetch waits for slow pages and says which ones failed",
+            ("fetch", "--include-selectors" | "--exclude-selectors") => {
+                "For one part of a page, open it in a session and use `browser run SESSION \"get text SELECTOR\"`"
+            }
+            _ => continue,
+        };
+        return Some(format!("{option} was removed in 4.0. {instead}."));
+    }
+    None
 }
 
 fn parse_arguments(raw: &[String]) -> Vec<String> {
@@ -437,6 +433,17 @@ fn error_exit_code(error: &(dyn std::error::Error + 'static)) -> u8 {
     error.downcast_ref::<RunnerExit>().and_then(|exit| u8::try_from(exit.0).ok()).filter(|code| *code != 0).unwrap_or(1)
 }
 
+/// `active, 12 min left`, or how it ended.
+fn session_state(session: &Session, now: chrono::DateTime<chrono::Utc>) -> String {
+    let left = session.expires_at.signed_duration_since(now).num_minutes();
+    match serde_json::to_value(session.status).ok().as_ref().and_then(|status| status.as_str()) {
+        Some("active") if left > 0 => format!("active, {left} min left"),
+        Some("active") => "active, ends now".into(),
+        Some(status) => status.to_owned(),
+        None => String::new(),
+    }
+}
+
 fn special_help(raw: &[String]) -> Option<ExitCode> {
     match raw.get(1..).unwrap_or_default() {
         [flag, topic] if flag == "--help" && topic == "remote-browser" => {
@@ -448,6 +455,10 @@ fn special_help(raw: &[String]) -> Option<ExitCode> {
             Some(ExitCode::SUCCESS)
         }
         [command, flag] if command == "run" && matches!(flag.as_str(), "--help" | "-h") => {
+            println!("{MANAGED_RUN_HELP}");
+            Some(ExitCode::SUCCESS)
+        }
+        [command, flag, all] if command == "run" && matches!(flag.as_str(), "--help" | "-h") && all == "--all" => {
             match silicon_browser::setup::runner_help(runtime::controller_binary(), "{sessionid}") {
                 Ok(help) => {
                     println!("{help}");
@@ -625,14 +636,14 @@ fn report_bug(title: &str, details: &str, pr: Option<&str>, json: bool) -> Resul
         return Err("--title and --details must both be non-empty".into());
     }
     let mut body = format!(
-        "## Reproduction and observed behavior\n\n{details}\n\n---\n\nCLI version: {}\nRepository: https://github.com/unlikefraction/silicon-browser\nDocumentation: {BROWSER_URL}/docs\nRust package: https://crates.io/crates/silicon-browser",
+        "## Reproduction and observed behavior\n\n{details}\n\n---\n\nCLI version: {}\nRepository: https://github.com/teamofsilicons/silicon-browser\nDocumentation: {BROWSER_URL}/docs\nRust package: https://crates.io/crates/silicon-browser",
         env!("CARGO_PKG_VERSION")
     );
     if let Some(pr) = pr.filter(|value| !value.trim().is_empty()) {
         body.push_str(&format!("\n\nProposed fix: {pr}"));
     }
     let mut child = std::process::Command::new("gh")
-        .args(["issue", "create", "--repo", "unlikefraction/silicon-browser", "--title", title, "--body-file", "-"])
+        .args(["issue", "create", "--repo", "teamofsilicons/silicon-browser", "--title", title, "--body-file", "-"])
         .env("GH_PROMPT_DISABLED", "1")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -972,7 +983,7 @@ fn dispatch(
             let mut stderr = stderr.lock();
             let mut output_error = None;
             let runtime = runtime::Runtime::new(home, state)?;
-            let result = runtime.run(client, &args.session_id, &args.command, &args.flags, |event| {
+            let result = runtime.run(client, &args.session_id, &args.command, &args.flags, json, |event| {
                 if output_error.is_none()
                     && let Err(error) = write_run_event(&mut stdout, &mut stderr, event, json)
                 {
@@ -1000,16 +1011,16 @@ fn dispatch(
         Command::Search(args) => {
             let request = SearchRequest {
                 query: args.query,
-                search_type: args.search_type.into(),
+                search_type: SearchType::Web,
                 include_domains: normalize_list(args.include_domains),
                 exclude_domains: normalize_list(args.exclude_domains),
                 location: args.location,
                 language: args.language,
-                recency_minutes: args.recency_minutes,
-                after: args.after,
-                before: args.before,
-                pub_year_min: args.pub_year_min,
-                pub_year_max: args.pub_year_max,
+                recency_minutes: None,
+                after: None,
+                before: None,
+                pub_year_min: None,
+                pub_year_max: None,
                 page: args.page,
             };
             output(&client.search(&request)?, json, |response| {
@@ -1024,10 +1035,10 @@ fn dispatch(
                 format: args.format.into(),
                 links: args.links,
                 image_links: args.image_links,
-                ttl_seconds: args.ttl_seconds,
-                timeout_ms: args.timeout_ms,
-                include_selectors: normalize_list(args.include_selectors),
-                exclude_selectors: normalize_list(args.exclude_selectors),
+                ttl_seconds: None,
+                timeout_ms: None,
+                include_selectors: Vec::new(),
+                exclude_selectors: Vec::new(),
             };
             output(&client.fetch(&request)?, json, |response| {
                 for item in &response.items {
@@ -1127,8 +1138,9 @@ fn session(
             runtime::in_background("prepare", &made.id, client.base_url());
         }
         Some(SessionCommand::Ls { filter }) => output(&client.sessions(filter.as_deref())?, json, |sessions| {
+            let now = chrono::Utc::now();
             for session in sessions {
-                println!("{}", session.id);
+                println!("{}\t{}\t{}", session.id, session_state(session, now), session.name);
             }
         })?,
         Some(SessionCommand::Show { session_id }) => output(&client.session(&session_id)?, json, print_session)?,
@@ -1138,7 +1150,7 @@ fn session(
         Some(SessionCommand::End { session_id, note }) => {
             let runtime = runtime::Runtime::new(home, state)?;
             let ended = client.end_session(&session_id, &SessionEnd { note })?;
-            runtime.forget_connection(&session_id)?;
+            runtime.finish(client, &session_id)?;
             output(&ended, json, print_session)?;
         }
     }
@@ -1525,10 +1537,6 @@ fn normalize_list(values: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-fn cli_date(value: &str) -> Result<NaiveDate, String> {
-    NaiveDate::parse_from_str(value, "%d-%m-%Y").map_err(|_| "expected a valid DD-MM-YYYY date".into())
-}
-
 fn setup_event(event: &silicon_browser::setup::SetupEvent) -> &'static str {
     match event {
         silicon_browser::setup::SetupEvent::Checking => "checking the local browser controller",
@@ -1568,8 +1576,7 @@ mod tests {
 
     impl Transport for SetupMeTransport {
         fn send(&self, request: Request) -> Result<Response, silicon_browser::Error> {
-            let allowed =
-                request.bearer.as_deref() == Some("jwt.allowed.signature") && request.url.ends_with("/api/v1/me");
+            let allowed = request.bearer.as_deref() == Some("jwt.allowed.signature") && request.url.ends_with("/v1/me");
             self.0.lock().unwrap().push(request);
             if allowed {
                 Ok(Response {
@@ -1609,7 +1616,7 @@ mod tests {
         .unwrap();
         let request = silicon_browser::Request {
             method: silicon_browser::Method::Post,
-            url: "http://127.0.0.1:1/api/v1/sessions".into(),
+            url: "http://127.0.0.1:1/v1/sessions".into(),
             bearer: Some("jwt.old_principal.signature".into()),
             body: None,
             idempotency_key: None,
@@ -1633,7 +1640,7 @@ mod tests {
         .unwrap();
         let request = silicon_browser::Request {
             method: silicon_browser::Method::Get,
-            url: "http://127.0.0.1:1/api/v1/profiles".into(),
+            url: "http://127.0.0.1:1/v1/profiles".into(),
             bearer: Some("jwt.old.signature".into()),
             body: None,
             idempotency_key: None,
@@ -1858,11 +1865,40 @@ mod tests {
     }
 
     #[test]
-    fn managed_run_fallback_is_actionable() {
-        assert!(MANAGED_RUN_HELP.contains("browser run {sessionid}"));
-        assert!(MANAGED_RUN_HELP.contains("navigate"));
-        assert!(MANAGED_RUN_HELP.contains("interact"));
-        assert!(MANAGED_RUN_HELP.contains("browser setup"));
+    fn run_help_is_short_and_says_where_the_rest_is() {
+        assert!(MANAGED_RUN_HELP.len() < 3_000, "{}", MANAGED_RUN_HELP.len());
+        for needed in ["snapshot -i", "--help --all", "browser setup", "session end", "-s SEL"] {
+            assert!(MANAGED_RUN_HELP.contains(needed), "{needed}");
+        }
+        assert!(MANAGED_RUN_HELP.lines().all(|line| line.len() <= 120));
+    }
+
+    #[test]
+    fn every_removed_option_says_what_to_use_now() {
+        let raw = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        for (command, options) in [
+            ("search", &["--type", "--recency", "--after", "--before", "--pub-year-min", "--pub-year-max"][..]),
+            ("fetch", &["--ttl", "--timeout", "--include-selectors", "--exclude-selectors"][..]),
+        ] {
+            for option in options {
+                for line in [
+                    format!("browser {command} x {option} 5"),
+                    format!("browser --json {command} {option}=5 x"),
+                    format!("browser {command} --json {option} 5 x"),
+                ] {
+                    let answer = removed_option(&raw(&line)).unwrap();
+                    assert!(answer.starts_with(&format!("{option} was removed in 4.0. ")), "{answer}");
+                    assert!(!answer.contains('\n') && answer.len() > option.len() + 40, "{answer}");
+                }
+                assert!(removed_option(&raw(&format!("browser {command} -- {option}"))).is_none());
+            }
+        }
+        for kept in
+            ["browser search x --page 2", "browser fetch x --links", "browser run s eval --timeout 5", "browser"]
+        {
+            assert!(removed_option(&raw(kept)).is_none(), "{kept}");
+            assert!(Cli::try_parse_from(raw(kept)).is_ok(), "{kept}");
+        }
     }
 
     /// Setup verifies the credential with the API before installing the controller.

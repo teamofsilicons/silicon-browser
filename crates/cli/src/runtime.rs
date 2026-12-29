@@ -57,6 +57,7 @@ impl Runtime {
         session: &str,
         command: &str,
         flags: &[String],
+        whole: bool,
         mut emit: impl FnMut(&RunEvent),
     ) -> Result<LocalExecution, Box<dyn std::error::Error>> {
         // Reject invalid input before doing anything in the browser.
@@ -75,7 +76,14 @@ impl Runtime {
         let config = fs::canonicalize(config)?;
         let binary = controller_binary();
         let connection = self.relayed(client, connection);
-        let result = LocalController::new(binary).run(&connection, &namespace, &config, command, flags, &mut emit)?;
+        let result = LocalController::new(binary).whole(whole).run(
+            &connection,
+            &namespace,
+            &config,
+            command,
+            flags,
+            &mut emit,
+        )?;
         Ok(result)
     }
     /// Reach the browser through its local relay, or directly when none can start.
@@ -131,7 +139,8 @@ impl Runtime {
             output.flush()?;
             let expires_at = connection.expires_at;
             let browser = tokio::task::spawn_blocking(move || websocket_endpoint(&connection));
-            crate::relay::serve(listener, relay.token, browser, expires_at).await?;
+            let record = file.clone();
+            crate::relay::serve(listener, relay.token, browser, expires_at, move || record.exists()).await?;
             Ok::<_, Box<dyn std::error::Error>>(())
         })?;
         remove_file(&file)?;
@@ -142,7 +151,7 @@ impl Runtime {
     }
     /// Connect before the first command arrives, so that command does not pay for it.
     pub fn prepare(&self, client: &Client, session: &str) -> Result<(), Box<dyn std::error::Error>> {
-        self.run(client, session, "get url", &[], |_| {}).map(|_| ())
+        self.run(client, session, "get url", &[], false, |_| {}).map(|_| ())
     }
     fn connection(&self, client: &Client, session: &str) -> Result<SessionConnection, Box<dyn std::error::Error>> {
         if let Some((age, connection)) = self.cached(session)?
@@ -182,6 +191,22 @@ impl Runtime {
     }
     pub fn renew(&self, client: &Client, session: &str) -> Result<(), Box<dyn std::error::Error>> {
         self.fetch(client, session).map(|_| ())
+    }
+    /// Stop what still runs here for a session which is over: its controller, and then its relay.
+    pub fn finish(&self, client: &Client, session: &str) -> io::Result<()> {
+        let known = read_json::<CachedConnection>(&self.connection_file(session)).ok().flatten();
+        self.forget_connection(session)?;
+        if let Some(known) = known {
+            let namespace = LocalController::namespace(client.base_url(), &known.connection.principal_id, session);
+            let lock = self.directory.join(format!("{namespace}.lock"));
+            let config = self.directory.join("controller.json");
+            // Without these, no command ever ran here.
+            if lock.is_file() && config.is_file() {
+                LocalController::new(controller_binary()).close(&namespace, &fs::canonicalize(config)?);
+            }
+        }
+        // The relay ends when its record is gone and nobody uses it.
+        remove_file(&self.relay_file(session))
     }
     pub fn forget_connection(&self, session: &str) -> io::Result<()> {
         // A renewal which started before the session ended must not outlive this.

@@ -10,6 +10,8 @@ use url::{Host, Url};
 use crate::transport::{HttpTransport, Method, Request, Transport};
 use crate::{Auth, Error};
 
+/// The most entries the service puts on one page.
+const LARGEST_PAGE: usize = 200;
 const FETCH_REQUEST_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60 + 30 * 60);
 
 /// Silicon Browser's complete public interface: explicit identity and no local
@@ -53,7 +55,7 @@ impl Client {
         transport: Arc<dyn Transport>,
     ) -> Result<AccountsInfo, Error> {
         let client = Self::with_transport(base, Auth::new("pre-auth")?, transport)?;
-        let info: AccountsInfo = client.send_without_auth(Method::Get, "/api/v1/accounts", None)?;
+        let info: AccountsInfo = client.send_without_auth(Method::Get, "/v1/accounts", None)?;
         app_id(&info.app_id, "app_id").map_err(protocol)?;
         Ok(info)
     }
@@ -74,7 +76,7 @@ impl Client {
         let client = Self::with_transport(base, placeholder, transport)?;
         let mut body = json(request)?;
         body["contract_version"] = 2.into();
-        let session: AuthSession = client.send_without_auth(Method::Post, "/api/v1/auth/exchange", Some(body))?;
+        let session: AuthSession = client.send_without_auth(Method::Post, "/v1/auth/exchange", Some(body))?;
         session.validate().map_err(protocol)?;
         Ok(session)
     }
@@ -93,13 +95,13 @@ impl Client {
         let client = Self::with_transport(base, placeholder, transport)?;
         let mut body = json(request)?;
         body["contract_version"] = 2.into();
-        let session: AuthSession = client.send_without_auth(Method::Post, "/api/v1/auth/refresh", Some(body))?;
+        let session: AuthSession = client.send_without_auth(Method::Post, "/v1/auth/refresh", Some(body))?;
         session.validate().map_err(protocol)?;
         Ok(session)
     }
 
     pub fn me(&self) -> Result<Identity, Error> {
-        let identity: Identity = self.get("/api/v1/me")?;
+        let identity: Identity = self.get("/v1/me")?;
         identity.validate().map_err(protocol)?;
         Ok(identity)
     }
@@ -107,53 +109,53 @@ impl Client {
     /// Return the services enabled by the backend right now. This is queried
     /// live instead of trusting capabilities cached at token-exchange time.
     pub fn services(&self) -> Result<Vec<String>, Error> {
-        self.get("/api/v1/services")
+        self.get("/v1/services")
     }
 
     // Profiles and proxy locations --------------------------------------------------------
 
     pub fn proxy_locations(&self) -> Result<Vec<ProxyLocation>, Error> {
-        self.get("/api/v1/proxy-locations")
+        self.get("/v1/proxy-locations")
     }
 
     pub fn profiles(&self, filter: Option<&str>) -> Result<Vec<Profile>, Error> {
-        self.get(&with_filter("/api/v1/profiles", filter))
+        self.whole("/v1/profiles", filter)
     }
 
     pub fn profiles_page(&self, limit: usize, cursor: Option<&str>) -> Result<Page<Profile>, Error> {
-        self.page("/api/v1/profiles", None, limit, cursor)
+        self.page("/v1/profiles", None, limit, cursor)
     }
 
     pub fn profile(&self, profile_id: &str) -> Result<Profile, Error> {
-        self.get(&format!("/api/v1/profiles/{}", segment(profile_id)?))
+        self.get(&format!("/v1/profiles/{}", segment(profile_id)?))
     }
 
     pub fn create_profile(&self, request: &ProfileCreate) -> Result<Profile, Error> {
         request.validate().map_err(validation)?;
-        self.post("/api/v1/profiles", request)
+        self.post("/v1/profiles", request)
     }
 
     /// Create a profile once, however often this is called with the same key and request.
     /// Use a fresh key, such as a UUID, for each profile you want.
     pub fn create_profile_once(&self, request: &ProfileCreate, key: &str) -> Result<Profile, Error> {
         request.validate().map_err(validation)?;
-        self.post_once("/api/v1/profiles", request, key)
+        self.post_once("/v1/profiles", request, key)
     }
 
     pub fn update_profile(&self, profile_id: &str, request: &ProfileUpdate) -> Result<Profile, Error> {
         request.validate().map_err(validation)?;
-        self.patch(&format!("/api/v1/profiles/{}", segment(profile_id)?), request)
+        self.patch(&format!("/v1/profiles/{}", segment(profile_id)?), request)
     }
 
     pub fn end_profile(&self, profile_id: &str, request: &ProfileEnd) -> Result<Profile, Error> {
         request.validate().map_err(validation)?;
-        self.post(&format!("/api/v1/profiles/{}/end", segment(profile_id)?), request)
+        self.post(&format!("/v1/profiles/{}/end", segment(profile_id)?), request)
     }
 
     // Sessions and execution --------------------------------------------------------------
 
     pub fn sessions(&self, filter: Option<&str>) -> Result<Vec<Session>, Error> {
-        self.get(&with_filter("/api/v1/sessions", filter))
+        self.whole("/v1/sessions", filter)
     }
 
     pub fn sessions_page(
@@ -162,16 +164,16 @@ impl Client {
         limit: usize,
         cursor: Option<&str>,
     ) -> Result<Page<Session>, Error> {
-        self.page("/api/v1/sessions", filter, limit, cursor)
+        self.page("/v1/sessions", filter, limit, cursor)
     }
 
     pub fn session(&self, session_id: &str) -> Result<Session, Error> {
-        self.get(&format!("/api/v1/sessions/{}", segment(session_id)?))
+        self.get(&format!("/v1/sessions/{}", segment(session_id)?))
     }
 
     pub fn create_session(&self, request: &SessionCreate) -> Result<Session, Error> {
         request.validate().map_err(validation)?;
-        self.post("/api/v1/sessions", request)
+        self.post("/v1/sessions", request)
     }
 
     /// Start one session, however often this is called with the same key and request. After a lost
@@ -179,30 +181,29 @@ impl Client {
     /// first call is still running the error's code is `request_in_progress`.
     pub fn create_session_once(&self, request: &SessionCreate, key: &str) -> Result<Session, Error> {
         request.validate().map_err(validation)?;
-        self.post_once("/api/v1/sessions", request, key)
+        self.post_once("/v1/sessions", request, key)
     }
 
     pub fn end_session(&self, session_id: &str, request: &SessionEnd) -> Result<Session, Error> {
         request.validate().map_err(validation)?;
-        self.post(&format!("/api/v1/sessions/{}/end", segment(session_id)?), request)
+        self.post(&format!("/v1/sessions/{}/end", segment(session_id)?), request)
     }
 
     pub fn live(&self, session_id: &str) -> Result<LiveLink, Error> {
-        self.post(&format!("/api/v1/sessions/{}/live", segment(session_id)?), &Value::Null)
+        self.post(&format!("/v1/sessions/{}/live", segment(session_id)?), &Value::Null)
     }
 
     /// Redeem a live-link fragment after the viewer authenticates. Successful
     /// redemption also associates that viewer with the managed session.
     pub fn redeem_live(&self, session_id: &str, request: &LiveRedeemRequest) -> Result<LiveLink, Error> {
         request.validate().map_err(validation)?;
-        self.post(&format!("/api/v1/sessions/{}/live/redeem", segment(session_id)?), request)
+        self.post(&format!("/v1/sessions/{}/live/redeem", segment(session_id)?), request)
     }
 
     /// Obtain a short-lived direct browser connection after authorization. Treat its URL as a
     /// credential. Browser control goes directly from the local controller to this endpoint.
     pub fn session_connection(&self, session_id: &str) -> Result<SessionConnection, Error> {
-        let connection: SessionConnection =
-            self.get(&format!("/api/v1/sessions/{}/connection", segment(session_id)?))?;
+        let connection: SessionConnection = self.get(&format!("/v1/sessions/{}/connection", segment(session_id)?))?;
         if connection.session_id != session_id || connection.principal_id.trim().is_empty() {
             return Err(Error::Protocol("session connection identity did not match the request".into()));
         }
@@ -214,7 +215,7 @@ impl Client {
     // Recordings and usage ---------------------------------------------------------------
 
     pub fn recordings(&self, filter: Option<&str>) -> Result<Vec<Recording>, Error> {
-        self.get(&with_filter("/api/v1/recordings", filter))
+        self.whole("/v1/recordings", filter)
     }
 
     pub fn recordings_page(
@@ -223,54 +224,68 @@ impl Client {
         limit: usize,
         cursor: Option<&str>,
     ) -> Result<Page<Recording>, Error> {
-        self.page("/api/v1/recordings", filter, limit, cursor)
+        self.page("/v1/recordings", filter, limit, cursor)
     }
 
     pub fn recording(&self, session_id: &str) -> Result<Recording, Error> {
-        self.get(&format!("/api/v1/recordings/{}", segment(session_id)?))
+        self.get(&format!("/v1/recordings/{}", segment(session_id)?))
     }
 
     /// Ask for an archived recording. It is ready to watch within 48 hours. Asking again changes nothing.
     pub fn request_recording(&self, session_id: &str) -> Result<Recording, Error> {
-        self.post(&format!("/api/v1/recordings/{}/request", segment(session_id)?), &Value::Null)
+        self.post(&format!("/v1/recordings/{}/request", segment(session_id)?), &Value::Null)
     }
 
     pub fn trash_recording(&self, session_id: &str) -> Result<Recording, Error> {
-        self.post(&format!("/api/v1/recordings/{}/trash", segment(session_id)?), &Value::Null)
+        self.post(&format!("/v1/recordings/{}/trash", segment(session_id)?), &Value::Null)
     }
 
     pub fn usage(&self, session_id: &str) -> Result<Usage, Error> {
-        self.get(&format!("/api/v1/usage/{}", segment(session_id)?))
+        self.get(&format!("/v1/usage/{}", segment(session_id)?))
     }
 
     pub fn usage_list(&self, filter: Option<&str>) -> Result<Vec<Usage>, Error> {
-        self.get(&with_filter("/api/v1/usage", filter))
+        self.whole("/v1/usage", filter)
     }
 
     pub fn usage_page(&self, filter: Option<&str>, limit: usize, cursor: Option<&str>) -> Result<Page<Usage>, Error> {
-        self.page("/api/v1/usage", filter, limit, cursor)
+        self.page("/v1/usage", filter, limit, cursor)
     }
 
     /// Current capacity of the shared browser-provider account.
     /// The backend refreshes the authoritative account snapshot at most once per minute.
     pub fn usage_limits(&self) -> Result<UsageLimits, Error> {
-        self.get("/api/v1/usage/limits")
+        self.get("/v1/usage/limits")
     }
 
     // Read-heavy discovery ---------------------------------------------------------------
 
     pub fn search(&self, request: &SearchRequest) -> Result<SearchResponse, Error> {
         request.validate().map_err(validation)?;
-        self.post("/api/v1/search", request)
+        self.post("/v1/search", request)
     }
 
     pub fn fetch(&self, request: &FetchRequest) -> Result<FetchResponse, Error> {
         request.validate().map_err(validation)?;
-        self.post_with_timeout("/api/v1/fetch", request, FETCH_REQUEST_TIMEOUT)
+        self.post_with_timeout("/v1/fetch", request, FETCH_REQUEST_TIMEOUT)
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
         self.send(Method::Get, path, None)
+    }
+
+    /// Every entry, however many pages there are.
+    fn whole<T: DeserializeOwned>(&self, path: &str, filter: Option<&str>) -> Result<Vec<T>, Error> {
+        let mut items = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = self.page(path, filter, LARGEST_PAGE, cursor.as_deref())?;
+            items.extend(page.items);
+            if page.next_cursor.is_none() || page.next_cursor == cursor {
+                return Ok(items);
+            }
+            cursor = page.next_cursor;
+        }
     }
 
     fn page<T: DeserializeOwned>(
@@ -456,6 +471,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_list_is_read_to_its_end() {
+        struct Pages(Mutex<Vec<String>>);
+        impl Transport for Pages {
+            fn send(&self, request: Request) -> Result<Response, Error> {
+                let mut asked = self.0.lock().unwrap();
+                asked.push(request.url.split_once('?').unwrap().1.to_owned());
+                let next =
+                    if asked.len() < 3 { format!(r#","next_cursor":"c{}""#, asked.len()) } else { String::new() };
+                Ok(Response { status: 200, body: format!(r#"{{"data":["{}"]{next}}}"#, asked.len()).into_bytes() })
+            }
+        }
+        let pages = Arc::new(Pages(Mutex::default()));
+        let client =
+            Client::with_transport("https://backend.example", Auth::new("jwt.a.b").unwrap(), pages.clone()).unwrap();
+        assert_eq!(client.whole::<String>("/v1/sessions", Some("is:active")).unwrap(), ["1", "2", "3"]);
+        let asked = pages.0.lock().unwrap();
+        assert_eq!(asked[0], "filter=is%3Aactive&limit=200");
+        assert_eq!(asked[2], "filter=is%3Aactive&limit=200&cursor=c2");
+    }
+
     #[derive(Default)]
     struct TimedFetchTransport(Mutex<Vec<(Request, Duration)>>);
 
@@ -485,7 +521,7 @@ mod tests {
         let requests = transport.0.lock().unwrap();
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].bearer.as_deref(), Some("jwt.secret.signature"));
-        assert!(requests[0].url.ends_with("filter=name%3Amarket+research+-%3E+is%3Amine"));
+        assert!(requests[0].url.ends_with("filter=name%3Amarket+research+-%3E+is%3Amine&limit=200"));
     }
 
     #[test]
@@ -507,8 +543,8 @@ mod tests {
         assert!(client.create_session_once(&session, "key-1").is_err(), "a list is not a session");
         assert!(client.create_session_once(&session, "two words").is_err());
         let requests = transport.0.lock().unwrap();
-        assert!(requests[0].url.ends_with("/api/v1/sessions?filter=is%3Aactive&limit=20"));
-        assert!(requests[1].url.ends_with("/api/v1/profiles?limit=5&cursor=a%2Bb"));
+        assert!(requests[0].url.ends_with("/v1/sessions?filter=is%3Aactive&limit=20"));
+        assert!(requests[1].url.ends_with("/v1/profiles?limit=5&cursor=a%2Bb"));
         assert_eq!(requests[2].idempotency_key.as_deref(), Some("key-1"));
         assert_eq!(requests.len(), 3);
     }
@@ -545,7 +581,7 @@ mod tests {
         .unwrap();
         assert!(client.services().unwrap().is_empty());
         let requests = transport.0.lock().unwrap();
-        assert!(requests[0].url.ends_with("/api/v1/services"));
+        assert!(requests[0].url.ends_with("/v1/services"));
         assert_eq!(requests[0].bearer.as_deref(), Some("jwt.secret.signature"));
     }
 
@@ -577,7 +613,7 @@ mod tests {
 
         let requests = transport.0.lock().unwrap();
         assert_eq!(requests.len(), 1);
-        assert!(requests[0].url.ends_with("/api/v1/sessions/session-1/live/redeem"));
+        assert!(requests[0].url.ends_with("/v1/sessions/session-1/live/redeem"));
         assert_eq!(requests[0].bearer.as_deref(), Some("jwt.secret.signature"));
         assert_eq!(requests[0].body, Some(serde_json::json!({"grant":"opaque-grant"})));
     }
@@ -645,6 +681,6 @@ mod tests {
         let calls = transport.0.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].1, Duration::from_secs(4 * 60 * 60 + 30 * 60));
-        assert!(calls[0].0.url.ends_with("/api/v1/fetch"));
+        assert!(calls[0].0.url.ends_with("/v1/fetch"));
     }
 }
