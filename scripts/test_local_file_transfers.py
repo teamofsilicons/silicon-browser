@@ -57,7 +57,7 @@ def main():
                     pass
 
                 def do_GET(self):
-                    if self.path.startswith("/api/"):
+                    if self.path.startswith("/v1/"):
                         api_requests.append(("GET", self.path))
                     if self.path == "/fixture":
                         self.respond(b"<!doctype html><title>File transfer fixture</title>", "text/html")
