@@ -264,7 +264,7 @@ def restarts():
     [one.join() for one in threads]
     need(len(answered) > 30, f"only {len(answered)} profiles were saved, too few to prove anything")
     need(len(asked) > len(answered), "no request met a restart, so this proves nothing")
-    there = on(1, "GET", "/v1/profiles")
+    there = on(1, "GET", "/api/v1/profiles")  # complete, without pages
     names = [one["name"] for one in there if one["name"].startswith("restart ")]
     need(len(names) == len(set(names)), "a profile is there twice")
     missing = [name for id, name in answered if not any(one["id"] == id and one["name"] == name for one in there)]

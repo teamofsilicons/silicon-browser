@@ -104,11 +104,12 @@ def http(method, url, body=None, headers=None, timeout=60):
 
 
 def token_of(who):
-    """One access token for each person, for the whole test."""
+    """One access token for each person, for as long as these stand-ins run."""
+    known = (OPTIONS.control, who)
     with PRINTING:
-        if who not in SIGNED_IN:
-            SIGNED_IN[who] = stand_in("/tokens", {"name": who, "seconds": 86400})["token"]
-        return SIGNED_IN[who]
+        if known not in SIGNED_IN:
+            SIGNED_IN[known] = stand_in("/tokens", {"name": who, "seconds": 86400})["token"]
+        return SIGNED_IN[known]
 
 
 def ask(who, method, path, body=None, copy=None, key=None, broken=False, **headers):
@@ -1166,14 +1167,14 @@ def webhooks():
     fact(there, covered(here, "two copies"), "and within 3 seconds on the other one", "401 unauthenticated",
          there or "still signed in")
     stand_in("/people", {"name": "bob", "tokens": True})
-    SIGNED_IN.pop("bob")   # a token which has ended stays so
+    SIGNED_IN.clear()   # a token which has ended stays so
     expect(ask("bob", "GET", "/me", copy=0), NORMAL, "access given back works with a new sign-in", 200)
     ask("bob", "GET", "/me", copy=1)
     stand_in("/people", {"name": "bob", "tokens": False})
     gone = wait_for(3, lambda: all(ask("bob", "GET", "/me", copy=copy).status == 401 for copy in (0, 1)))
     fact(gone, covered(here, "two copies"), "without the webhook Accounts tells both copies itself", 401, "still signed in")
     stand_in("/people", {"name": "bob", "tokens": True})
-    SIGNED_IN.pop("bob")
+    SIGNED_IN.clear()
 
 
 # --- The same answer for everything a person cannot see -------------------------------------------
