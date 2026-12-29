@@ -68,6 +68,13 @@
             },
             "type": "array"
           },
+          "hint": {
+            "description": "What to do next, for people. The wording can change.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "message": {
             "description": "For people and logs. The wording can change.",
             "type": "string"
@@ -1336,7 +1343,7 @@
   },
   "openapi": "3.1.0",
   "paths": {
-    "/api/v1/accounts": {
+    "/v1/accounts": {
       "get": {
         "description": "The Silicon Accounts app whose tokens this API accepts.",
         "operationId": "getAccountsApp",
@@ -1370,6 +1377,7 @@
                 "example": {
                   "error": {
                     "code": "accounts_unavailable",
+                    "hint": "Silicon Accounts could not answer. Your sign-in may be fine: wait a few seconds, then repeat the request.",
                     "message": "Silicon Accounts could not be reached. Try again after `Retry-After`.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -1389,7 +1397,7 @@
         ]
       }
     },
-    "/api/v1/auth/exchange": {
+    "/v1/auth/exchange": {
       "post": {
         "description": "For programs that run with their own account. `silicon-accounts login --app browser` prints the token. It works once: after an uncertain answer ask for a new one. An interface does not need this, because Silicon Accounts already gave it an access token for `browser`.",
         "operationId": "exchangeToken",
@@ -1469,6 +1477,7 @@
                 "example": {
                   "error": {
                     "code": "invalid_request",
+                    "hint": "Correct the field which the message names, then send the request again.",
                     "message": "A field is missing or not allowed. `fields` may name it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -1486,6 +1495,7 @@
                 "example": {
                   "error": {
                     "code": "accounts_rejected",
+                    "hint": "Sign in again with Silicon Accounts.",
                     "message": "Silicon Accounts refused the token. Sign in again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -1503,6 +1513,7 @@
                 "example": {
                   "error": {
                     "code": "accounts_unavailable",
+                    "hint": "Silicon Accounts could not answer. Your sign-in may be fine: wait a few seconds, then repeat the request.",
                     "message": "Silicon Accounts could not be reached. Try again after `Retry-After`.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -1522,7 +1533,7 @@
         ]
       }
     },
-    "/api/v1/auth/refresh": {
+    "/v1/auth/refresh": {
       "post": {
         "description": "Each refresh token works once and the answer holds the next one. Save it before using it, and never send the same one twice: Silicon Accounts may then end the whole sign-in. An interface renews through Silicon Accounts instead.",
         "operationId": "refreshToken",
@@ -1602,6 +1613,7 @@
                 "example": {
                   "error": {
                     "code": "invalid_request",
+                    "hint": "Correct the field which the message names, then send the request again.",
                     "message": "A field is missing or not allowed. `fields` may name it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -1619,6 +1631,7 @@
                 "example": {
                   "error": {
                     "code": "accounts_rejected",
+                    "hint": "Sign in again with Silicon Accounts.",
                     "message": "Silicon Accounts refused the token. Sign in again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -1636,6 +1649,7 @@
                 "example": {
                   "error": {
                     "code": "accounts_unavailable",
+                    "hint": "Silicon Accounts could not answer. Your sign-in may be fine: wait a few seconds, then repeat the request.",
                     "message": "Silicon Accounts could not be reached. Try again after `Retry-After`.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -1655,7 +1669,7 @@
         ]
       }
     },
-    "/api/v1/fetch": {
+    "/v1/fetch": {
       "post": {
         "description": "Opens each page and returns its text, in the order you asked. Pages are read in groups of ten, so a long list can take minutes: set your own timeout to match. An answer which takes longer than 15 seconds begins with status 200 and then a space from time to time, which JSON ignores. From then on a failure is the `error` of the pages it concerns, so check `status` on each page.",
         "operationId": "fetch",
@@ -1728,6 +1742,7 @@
                 "example": {
                   "error": {
                     "code": "invalid_request",
+                    "hint": "Correct the field which the message names, then send the request again.",
                     "message": "A field is missing or not allowed. `fields` may name it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -1745,6 +1760,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -1762,6 +1778,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -1779,6 +1796,7 @@
                 "example": {
                   "error": {
                     "code": "provider_rate_limited",
+                    "hint": "Wait for Retry-After or a few seconds, then repeat the request.",
                     "message": "The browser provider asked to slow down.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -1796,6 +1814,7 @@
                 "example": {
                   "error": {
                     "code": "provider_unsupported",
+                    "hint": "Leave this option out.",
                     "message": "An option which is not supported yet. Leave it out.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -1813,6 +1832,7 @@
                 "example": {
                   "error": {
                     "code": "provider_failure",
+                    "hint": "Wait a few seconds, then repeat the request. A POST which creates something needs its Idempotency-Key.",
                     "message": "The browser provider answered with something unusable.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -1830,6 +1850,7 @@
                 "example": {
                   "error": {
                     "code": "search_unavailable",
+                    "hint": "Search and fetch are switched off on this server. GET /v1/services lists what is on.",
                     "message": "Search and fetch are switched off on this server.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -1848,7 +1869,7 @@
         ]
       }
     },
-    "/api/v1/me": {
+    "/v1/me": {
       "get": {
         "description": "The account this token belongs to.",
         "operationId": "getMe",
@@ -1884,6 +1905,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -1901,6 +1923,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -1918,6 +1941,7 @@
                 "example": {
                   "error": {
                     "code": "accounts_unavailable",
+                    "hint": "Silicon Accounts could not answer. Your sign-in may be fine: wait a few seconds, then repeat the request.",
                     "message": "Silicon Accounts could not be reached. Try again after `Retry-After`.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -1936,17 +1960,18 @@
         ]
       }
     },
-    "/api/v1/profiles": {
+    "/v1/profiles": {
       "get": {
         "description": "Profiles this account owns or was given, newest first. Retired ones are included.",
         "operationId": "listProfiles",
         "parameters": [
           {
-            "description": "Entries on one page. Without it the list is complete.",
+            "description": "Entries on one page. 50 when you leave it out.",
             "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
+              "default": 50,
               "maximum": 200,
               "minimum": 1,
               "type": "integer"
@@ -2029,6 +2054,7 @@
                 "example": {
                   "error": {
                     "code": "invalid_request",
+                    "hint": "Correct the field which the message names, then send the request again.",
                     "message": "A field is missing or not allowed. `fields` may name it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2046,6 +2072,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2063,6 +2090,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2080,6 +2108,7 @@
                 "example": {
                   "error": {
                     "code": "accounts_unavailable",
+                    "hint": "Silicon Accounts could not answer. Your sign-in may be fine: wait a few seconds, then repeat the request.",
                     "message": "Silicon Accounts could not be reached. Try again after `Retry-After`.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2188,6 +2217,7 @@
                 "example": {
                   "error": {
                     "code": "invalid_request",
+                    "hint": "Correct the field which the message names, then send the request again.",
                     "message": "A field is missing or not allowed. `fields` may name it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2205,6 +2235,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2222,6 +2253,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2239,6 +2271,7 @@
                 "example": {
                   "error": {
                     "code": "request_in_progress",
+                    "hint": "Wait for Retry-After, then repeat the same request with the same key.",
                     "message": "The first request with this `Idempotency-Key` is still running.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2256,6 +2289,7 @@
                 "example": {
                   "error": {
                     "code": "provider_rate_limited",
+                    "hint": "Wait for Retry-After or a few seconds, then repeat the request.",
                     "message": "The browser provider asked to slow down.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2273,6 +2307,7 @@
                 "example": {
                   "error": {
                     "code": "provider_failure",
+                    "hint": "Wait a few seconds, then repeat the request. A POST which creates something needs its Idempotency-Key.",
                     "message": "The browser provider answered with something unusable.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2290,6 +2325,7 @@
                 "example": {
                   "error": {
                     "code": "provider_unavailable",
+                    "hint": "Wait a few seconds, then repeat the request. A POST which creates something needs its Idempotency-Key.",
                     "message": "The browser provider could not be reached.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2308,7 +2344,7 @@
         ]
       }
     },
-    "/api/v1/profiles/{profile_id}": {
+    "/v1/profiles/{profile_id}": {
       "get": {
         "operationId": "getProfile",
         "parameters": [
@@ -2379,6 +2415,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2396,6 +2433,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2413,6 +2451,7 @@
                 "example": {
                   "error": {
                     "code": "not_found",
+                    "hint": "Check the ID. It never existed, is gone, or belongs to somebody who has not shared it.",
                     "message": "It does not exist, or this account may not see it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2430,6 +2469,7 @@
                 "example": {
                   "error": {
                     "code": "accounts_unavailable",
+                    "hint": "Silicon Accounts could not answer. Your sign-in may be fine: wait a few seconds, then repeat the request.",
                     "message": "Silicon Accounts could not be reached. Try again after `Retry-After`.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2534,6 +2574,7 @@
                 "example": {
                   "error": {
                     "code": "invalid_request",
+                    "hint": "Correct the field which the message names, then send the request again.",
                     "message": "A field is missing or not allowed. `fields` may name it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2551,6 +2592,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2568,6 +2610,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2585,6 +2628,7 @@
                 "example": {
                   "error": {
                     "code": "not_found",
+                    "hint": "Check the ID. It never existed, is gone, or belongs to somebody who has not shared it.",
                     "message": "It does not exist, or this account may not see it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2602,6 +2646,7 @@
                 "example": {
                   "error": {
                     "code": "profile_retired",
+                    "hint": "Create a new profile. A retired one does not come back.",
                     "message": "The profile is retired.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2619,6 +2664,7 @@
                 "example": {
                   "error": {
                     "code": "provider_failure",
+                    "hint": "Wait a few seconds, then repeat the request. A POST which creates something needs its Idempotency-Key.",
                     "message": "The browser provider answered with something unusable.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2636,6 +2682,7 @@
                 "example": {
                   "error": {
                     "code": "provider_unavailable",
+                    "hint": "Wait a few seconds, then repeat the request. A POST which creates something needs its Idempotency-Key.",
                     "message": "The browser provider could not be reached.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2654,7 +2701,7 @@
         ]
       }
     },
-    "/api/v1/profiles/{profile_id}/end": {
+    "/v1/profiles/{profile_id}/end": {
       "post": {
         "description": "Only the owner can, and not while a session uses it. It stays readable but never starts again.",
         "operationId": "endProfile",
@@ -2741,6 +2788,7 @@
                 "example": {
                   "error": {
                     "code": "invalid_request",
+                    "hint": "Correct the field which the message names, then send the request again.",
                     "message": "A field is missing or not allowed. `fields` may name it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2758,6 +2806,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2775,6 +2824,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2792,6 +2842,7 @@
                 "example": {
                   "error": {
                     "code": "not_found",
+                    "hint": "Check the ID. It never existed, is gone, or belongs to somebody who has not shared it.",
                     "message": "It does not exist, or this account may not see it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2809,6 +2860,7 @@
                 "example": {
                   "error": {
                     "code": "profile_busy",
+                    "hint": "Wait until the session in details.session_id has ended, or use another profile.",
                     "message": "A session is using it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2826,6 +2878,7 @@
                 "example": {
                   "error": {
                     "code": "accounts_unavailable",
+                    "hint": "Silicon Accounts could not answer. Your sign-in may be fine: wait a few seconds, then repeat the request.",
                     "message": "Silicon Accounts could not be reached. Try again after `Retry-After`.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2844,7 +2897,7 @@
         ]
       }
     },
-    "/api/v1/proxy-locations": {
+    "/v1/proxy-locations": {
       "get": {
         "description": "Where a new profile's traffic can come from.",
         "operationId": "listLocations",
@@ -2885,6 +2938,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2902,6 +2956,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2919,6 +2974,7 @@
                 "example": {
                   "error": {
                     "code": "accounts_unavailable",
+                    "hint": "Silicon Accounts could not answer. Your sign-in may be fine: wait a few seconds, then repeat the request.",
                     "message": "Silicon Accounts could not be reached. Try again after `Retry-After`.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -2937,7 +2993,7 @@
         ]
       }
     },
-    "/api/v1/recordings": {
+    "/v1/recordings": {
       "get": {
         "description": "The videos of the sessions this account may see, newest first.",
         "operationId": "listRecordings",
@@ -2953,11 +3009,12 @@
             }
           },
           {
-            "description": "Entries on one page. Without it the list is complete.",
+            "description": "Entries on one page. 50 when you leave it out.",
             "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
+              "default": 50,
               "maximum": 200,
               "minimum": 1,
               "type": "integer"
@@ -3030,6 +3087,7 @@
                 "example": {
                   "error": {
                     "code": "invalid_filter",
+                    "hint": "Correct the filter where the message says. Steps are joined with ->.",
                     "message": "The filter cannot be read. The message says where.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3047,6 +3105,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3064,6 +3123,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3081,6 +3141,7 @@
                 "example": {
                   "error": {
                     "code": "accounts_unavailable",
+                    "hint": "Silicon Accounts could not answer. Your sign-in may be fine: wait a few seconds, then repeat the request.",
                     "message": "Silicon Accounts could not be reached. Try again after `Retry-After`.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3099,7 +3160,7 @@
         ]
       }
     },
-    "/api/v1/recordings/{session_id}": {
+    "/v1/recordings/{session_id}": {
       "get": {
         "description": "Poll this after a session ends, until `status` is no longer `pending`.",
         "operationId": "getRecording",
@@ -3161,6 +3222,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3178,6 +3240,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3195,6 +3258,7 @@
                 "example": {
                   "error": {
                     "code": "not_found",
+                    "hint": "Check the ID. It never existed, is gone, or belongs to somebody who has not shared it.",
                     "message": "It does not exist, or this account may not see it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3212,6 +3276,7 @@
                 "example": {
                   "error": {
                     "code": "accounts_unavailable",
+                    "hint": "Silicon Accounts could not answer. Your sign-in may be fine: wait a few seconds, then repeat the request.",
                     "message": "Silicon Accounts could not be reached. Try again after `Retry-After`.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3230,7 +3295,7 @@
         ]
       }
     },
-    "/api/v1/recordings/{session_id}/request": {
+    "/v1/recordings/{session_id}/request": {
       "post": {
         "description": "A day after its session, a video moves to an archive. This asks for it back, which takes up to 48 hours. Read the recording until `storage` is `ready`: it can then be watched for a week. Asking again changes nothing.",
         "operationId": "requestRecording",
@@ -3291,6 +3356,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3308,6 +3374,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3325,6 +3392,7 @@
                 "example": {
                   "error": {
                     "code": "not_found",
+                    "hint": "Check the ID. It never existed, is gone, or belongs to somebody who has not shared it.",
                     "message": "It does not exist, or this account may not see it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3342,6 +3410,7 @@
                 "example": {
                   "error": {
                     "code": "invalid_state",
+                    "hint": "Read it again: details.status names its state, and this is not possible in it.",
                     "message": "Not possible in its present state, which `details.status` names.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3359,6 +3428,7 @@
                 "example": {
                   "error": {
                     "code": "archive_unavailable",
+                    "hint": "Ask for the recording again in a few minutes.",
                     "message": "The archive did not take the request. Try again in a few minutes.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3377,7 +3447,7 @@
         ]
       }
     },
-    "/api/v1/recordings/{session_id}/trash": {
+    "/v1/recordings/{session_id}/trash": {
       "post": {
         "description": "Only the person who started the session can. It disappears for everyone.",
         "operationId": "trashRecording",
@@ -3439,6 +3509,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3456,6 +3527,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3473,6 +3545,7 @@
                 "example": {
                   "error": {
                     "code": "not_found",
+                    "hint": "Check the ID. It never existed, is gone, or belongs to somebody who has not shared it.",
                     "message": "It does not exist, or this account may not see it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3490,6 +3563,7 @@
                 "example": {
                   "error": {
                     "code": "invalid_state",
+                    "hint": "Read it again: details.status names its state, and this is not possible in it.",
                     "message": "Not possible in its present state, which `details.status` names.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3507,6 +3581,7 @@
                 "example": {
                   "error": {
                     "code": "accounts_unavailable",
+                    "hint": "Silicon Accounts could not answer. Your sign-in may be fine: wait a few seconds, then repeat the request.",
                     "message": "Silicon Accounts could not be reached. Try again after `Retry-After`.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3525,7 +3600,7 @@
         ]
       }
     },
-    "/api/v1/search": {
+    "/v1/search": {
       "post": {
         "description": "Reading does not need a browser session. This is faster and costs less.",
         "operationId": "search",
@@ -3582,6 +3657,7 @@
                 "example": {
                   "error": {
                     "code": "invalid_request",
+                    "hint": "Correct the field which the message names, then send the request again.",
                     "message": "A field is missing or not allowed. `fields` may name it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3599,6 +3675,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3616,6 +3693,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3633,6 +3711,7 @@
                 "example": {
                   "error": {
                     "code": "provider_rate_limited",
+                    "hint": "Wait for Retry-After or a few seconds, then repeat the request.",
                     "message": "The browser provider asked to slow down.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3650,6 +3729,7 @@
                 "example": {
                   "error": {
                     "code": "provider_unsupported",
+                    "hint": "Leave this option out.",
                     "message": "An option which is not supported yet. Leave it out.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3667,6 +3747,7 @@
                 "example": {
                   "error": {
                     "code": "provider_failure",
+                    "hint": "Wait a few seconds, then repeat the request. A POST which creates something needs its Idempotency-Key.",
                     "message": "The browser provider answered with something unusable.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3684,6 +3765,7 @@
                 "example": {
                   "error": {
                     "code": "search_unavailable",
+                    "hint": "Search and fetch are switched off on this server. GET /v1/services lists what is on.",
                     "message": "Search and fetch are switched off on this server.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3702,7 +3784,7 @@
         ]
       }
     },
-    "/api/v1/services": {
+    "/v1/services": {
       "get": {
         "description": "Hide what a server does not offer. `search` and `fetch` can be switched off.",
         "operationId": "listServices",
@@ -3745,6 +3827,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3762,6 +3845,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3779,6 +3863,7 @@
                 "example": {
                   "error": {
                     "code": "accounts_unavailable",
+                    "hint": "Silicon Accounts could not answer. Your sign-in may be fine: wait a few seconds, then repeat the request.",
                     "message": "Silicon Accounts could not be reached. Try again after `Retry-After`.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3797,7 +3882,7 @@
         ]
       }
     },
-    "/api/v1/sessions": {
+    "/v1/sessions": {
       "get": {
         "description": "Sessions this account took part in, or whose profile it may use. Newest first.",
         "operationId": "listSessions",
@@ -3813,11 +3898,12 @@
             }
           },
           {
-            "description": "Entries on one page. Without it the list is complete.",
+            "description": "Entries on one page. 50 when you leave it out.",
             "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
+              "default": 50,
               "maximum": 200,
               "minimum": 1,
               "type": "integer"
@@ -3920,6 +4006,7 @@
                 "example": {
                   "error": {
                     "code": "invalid_filter",
+                    "hint": "Correct the filter where the message says. Steps are joined with ->.",
                     "message": "The filter cannot be read. The message says where.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3937,6 +4024,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3954,6 +4042,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -3971,6 +4060,7 @@
                 "example": {
                   "error": {
                     "code": "accounts_unavailable",
+                    "hint": "Silicon Accounts could not answer. Your sign-in may be fine: wait a few seconds, then repeat the request.",
                     "message": "Silicon Accounts could not be reached. Try again after `Retry-After`.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4098,6 +4188,7 @@
                 "example": {
                   "error": {
                     "code": "invalid_request",
+                    "hint": "Correct the field which the message names, then send the request again.",
                     "message": "A field is missing or not allowed. `fields` may name it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4115,6 +4206,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4132,6 +4224,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4149,6 +4242,7 @@
                 "example": {
                   "error": {
                     "code": "not_found",
+                    "hint": "Check the ID. It never existed, is gone, or belongs to somebody who has not shared it.",
                     "message": "It does not exist, or this account may not see it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4166,6 +4260,7 @@
                 "example": {
                   "error": {
                     "code": "request_in_progress",
+                    "hint": "Wait for Retry-After, then repeat the same request with the same key.",
                     "message": "The first request with this `Idempotency-Key` is still running.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4183,6 +4278,7 @@
                 "example": {
                   "error": {
                     "code": "provider_rate_limited",
+                    "hint": "Wait for Retry-After or a few seconds, then repeat the request.",
                     "message": "The browser provider asked to slow down.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4200,6 +4296,7 @@
                 "example": {
                   "error": {
                     "code": "provider_failure",
+                    "hint": "Wait a few seconds, then repeat the request. A POST which creates something needs its Idempotency-Key.",
                     "message": "The browser provider answered with something unusable.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4217,6 +4314,7 @@
                 "example": {
                   "error": {
                     "code": "provider_unavailable",
+                    "hint": "Wait a few seconds, then repeat the request. A POST which creates something needs its Idempotency-Key.",
                     "message": "The browser provider could not be reached.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4235,7 +4333,7 @@
         ]
       }
     },
-    "/api/v1/sessions/{session_id}": {
+    "/v1/sessions/{session_id}": {
       "get": {
         "description": "Also brings its usage up to date. Poll this to notice when a session ends.",
         "operationId": "getSession",
@@ -4327,6 +4425,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4344,6 +4443,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4361,6 +4461,7 @@
                 "example": {
                   "error": {
                     "code": "not_found",
+                    "hint": "Check the ID. It never existed, is gone, or belongs to somebody who has not shared it.",
                     "message": "It does not exist, or this account may not see it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4378,6 +4479,7 @@
                 "example": {
                   "error": {
                     "code": "accounts_unavailable",
+                    "hint": "Silicon Accounts could not answer. Your sign-in may be fine: wait a few seconds, then repeat the request.",
                     "message": "Silicon Accounts could not be reached. Try again after `Retry-After`.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4396,7 +4498,7 @@
         ]
       }
     },
-    "/api/v1/sessions/{session_id}/connection": {
+    "/v1/sessions/{session_id}/connection": {
       "get": {
         "description": "For Playwright, Puppeteer or any Chrome DevTools Protocol client. Commands go straight to the browser and never through this API. The address is a password: keep it on your server.",
         "operationId": "getConnection",
@@ -4444,6 +4546,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4461,6 +4564,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4478,6 +4582,7 @@
                 "example": {
                   "error": {
                     "code": "not_found",
+                    "hint": "Check the ID. It never existed, is gone, or belongs to somebody who has not shared it.",
                     "message": "It does not exist, or this account may not see it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4495,6 +4600,7 @@
                 "example": {
                   "error": {
                     "code": "session_not_active",
+                    "hint": "Start a new session.",
                     "message": "The session has ended.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4512,6 +4618,7 @@
                 "example": {
                   "error": {
                     "code": "accounts_unavailable",
+                    "hint": "Silicon Accounts could not answer. Your sign-in may be fine: wait a few seconds, then repeat the request.",
                     "message": "Silicon Accounts could not be reached. Try again after `Retry-After`.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4530,7 +4637,7 @@
         ]
       }
     },
-    "/api/v1/sessions/{session_id}/end": {
+    "/v1/sessions/{session_id}/end": {
       "post": {
         "description": "Stops the browser and its cost, and frees the profile. Then the recording is prepared.",
         "operationId": "endSession",
@@ -4637,6 +4744,7 @@
                 "example": {
                   "error": {
                     "code": "invalid_request",
+                    "hint": "Correct the field which the message names, then send the request again.",
                     "message": "A field is missing or not allowed. `fields` may name it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4654,6 +4762,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4671,6 +4780,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4688,6 +4798,7 @@
                 "example": {
                   "error": {
                     "code": "not_found",
+                    "hint": "Check the ID. It never existed, is gone, or belongs to somebody who has not shared it.",
                     "message": "It does not exist, or this account may not see it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4705,6 +4816,7 @@
                 "example": {
                   "error": {
                     "code": "invalid_state",
+                    "hint": "Read it again: details.status names its state, and this is not possible in it.",
                     "message": "Not possible in its present state, which `details.status` names.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4722,6 +4834,7 @@
                 "example": {
                   "error": {
                     "code": "provider_failure",
+                    "hint": "Wait a few seconds, then repeat the request. A POST which creates something needs its Idempotency-Key.",
                     "message": "The browser provider answered with something unusable.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4739,6 +4852,7 @@
                 "example": {
                   "error": {
                     "code": "provider_unavailable",
+                    "hint": "Wait a few seconds, then repeat the request. A POST which creates something needs its Idempotency-Key.",
                     "message": "The browser provider could not be reached.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4757,7 +4871,7 @@
         ]
       }
     },
-    "/api/v1/sessions/{session_id}/live": {
+    "/v1/sessions/{session_id}/live": {
       "post": {
         "description": "A link to the Browser website for other people. It opens only for someone signed in, and stops with the session. What follows `#grant=` can be redeemed for the view itself.",
         "operationId": "createLiveLink",
@@ -4804,6 +4918,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4821,6 +4936,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4838,6 +4954,7 @@
                 "example": {
                   "error": {
                     "code": "not_found",
+                    "hint": "Check the ID. It never existed, is gone, or belongs to somebody who has not shared it.",
                     "message": "It does not exist, or this account may not see it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4855,6 +4972,7 @@
                 "example": {
                   "error": {
                     "code": "session_not_active",
+                    "hint": "Start a new session.",
                     "message": "The session has ended.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4872,6 +4990,7 @@
                 "example": {
                   "error": {
                     "code": "accounts_unavailable",
+                    "hint": "Silicon Accounts could not answer. Your sign-in may be fine: wait a few seconds, then repeat the request.",
                     "message": "Silicon Accounts could not be reached. Try again after `Retry-After`.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4890,7 +5009,7 @@
         ]
       }
     },
-    "/api/v1/sessions/{session_id}/live/redeem": {
+    "/v1/sessions/{session_id}/live/redeem": {
       "post": {
         "description": "Turns the grant into an address for an iframe, in which a person can watch and take over. The account becomes a participant of the session. The address gives control: never log or store it.",
         "operationId": "redeemLiveLink",
@@ -4950,6 +5069,7 @@
                 "example": {
                   "error": {
                     "code": "invalid_json",
+                    "hint": "Send a JSON body with only the documented fields, and Content-Type: application/json.",
                     "message": "The body is not the JSON this operation takes. Unknown fields are refused.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4967,6 +5087,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -4984,6 +5105,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -5001,6 +5123,7 @@
                 "example": {
                   "error": {
                     "code": "not_found",
+                    "hint": "Check the ID. It never existed, is gone, or belongs to somebody who has not shared it.",
                     "message": "It does not exist, or this account may not see it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -5018,6 +5141,7 @@
                 "example": {
                   "error": {
                     "code": "session_not_active",
+                    "hint": "Start a new session.",
                     "message": "The session has ended.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -5035,6 +5159,7 @@
                 "example": {
                   "error": {
                     "code": "accounts_unavailable",
+                    "hint": "Silicon Accounts could not answer. Your sign-in may be fine: wait a few seconds, then repeat the request.",
                     "message": "Silicon Accounts could not be reached. Try again after `Retry-After`.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -5053,7 +5178,7 @@
         ]
       }
     },
-    "/api/v1/usage": {
+    "/v1/usage": {
       "get": {
         "description": "One entry for each session this account may see, newest first.",
         "operationId": "listUsage",
@@ -5069,11 +5194,12 @@
             }
           },
           {
-            "description": "Entries on one page. Without it the list is complete.",
+            "description": "Entries on one page. 50 when you leave it out.",
             "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
+              "default": 50,
               "maximum": 200,
               "minimum": 1,
               "type": "integer"
@@ -5159,6 +5285,7 @@
                 "example": {
                   "error": {
                     "code": "invalid_filter",
+                    "hint": "Correct the filter where the message says. Steps are joined with ->.",
                     "message": "The filter cannot be read. The message says where.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -5176,6 +5303,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -5193,6 +5321,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -5210,6 +5339,7 @@
                 "example": {
                   "error": {
                     "code": "accounts_unavailable",
+                    "hint": "Silicon Accounts could not answer. Your sign-in may be fine: wait a few seconds, then repeat the request.",
                     "message": "Silicon Accounts could not be reached. Try again after `Retry-After`.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -5228,7 +5358,7 @@
         ]
       }
     },
-    "/api/v1/usage/limits": {
+    "/v1/usage/limits": {
       "get": {
         "description": "How many browsers the service can run at once, checked at most once a minute.",
         "operationId": "getLimits",
@@ -5264,6 +5394,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -5281,6 +5412,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -5298,6 +5430,7 @@
                 "example": {
                   "error": {
                     "code": "provider_failure",
+                    "hint": "Wait a few seconds, then repeat the request. A POST which creates something needs its Idempotency-Key.",
                     "message": "The browser provider answered with something unusable.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -5315,6 +5448,7 @@
                 "example": {
                   "error": {
                     "code": "provider_unavailable",
+                    "hint": "Wait a few seconds, then repeat the request. A POST which creates something needs its Idempotency-Key.",
                     "message": "The browser provider could not be reached.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -5333,7 +5467,7 @@
         ]
       }
     },
-    "/api/v1/usage/{session_id}": {
+    "/v1/usage/{session_id}": {
       "get": {
         "description": "Brought up to date first while the session runs.",
         "operationId": "getUsage",
@@ -5408,6 +5542,7 @@
                 "example": {
                   "error": {
                     "code": "unauthenticated",
+                    "hint": "Renew the access token once and repeat the request. If that fails too, sign in again.",
                     "message": "The access token is missing, wrong, expired or revoked. Renew it and try again.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -5425,6 +5560,7 @@
                 "example": {
                   "error": {
                     "code": "forbidden",
+                    "hint": "Ask the owner, or use an account which may do this.",
                     "message": "The account may not do this.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -5442,6 +5578,7 @@
                 "example": {
                   "error": {
                     "code": "not_found",
+                    "hint": "Check the ID. It never existed, is gone, or belongs to somebody who has not shared it.",
                     "message": "It does not exist, or this account may not see it.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }
@@ -5459,6 +5596,7 @@
                 "example": {
                   "error": {
                     "code": "accounts_unavailable",
+                    "hint": "Silicon Accounts could not answer. Your sign-in may be fine: wait a few seconds, then repeat the request.",
                     "message": "Silicon Accounts could not be reached. Try again after `Retry-After`.",
                     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
                   }

@@ -47,6 +47,9 @@ pub struct ApiError {
     pub code: String,
     /// For people and logs. The wording can change.
     pub message: String,
+    /// What to do next, for people. The wording can change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
     /// The fields at fault, when that is known.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<FieldError>,
@@ -74,6 +77,7 @@ impl ApiErrorEnvelope {
             error: ApiError {
                 code: code.into(),
                 message: message.into(),
+                hint: None,
                 fields: Vec::new(),
                 details: BTreeMap::new(),
                 request_id: None,

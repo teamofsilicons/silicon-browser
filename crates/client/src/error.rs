@@ -109,6 +109,7 @@ mod tests {
             error: ApiError {
                 code: "profile_busy".into(),
                 message: "profile already has a live session".into(),
+                hint: None,
                 fields: Vec::new(),
                 details,
                 request_id: Some("request-1".into()),

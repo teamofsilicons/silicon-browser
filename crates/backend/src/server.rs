@@ -10,11 +10,11 @@ use std::time::Duration;
 
 #[cfg(test)]
 use axum::body::Body;
-use axum::extract::rejection::{JsonRejection, QueryRejection};
-use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -32,6 +32,7 @@ use silicon_browser_shared::{
 };
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
+use tower::util::MapRequest;
 use url::Url;
 use uuid::Uuid;
 
@@ -57,6 +58,7 @@ use crate::store::{
 use crate::url_policy::{has_forbidden_host, is_https_or_loopback_http};
 
 mod cut_off_starts;
+pub(crate) mod hints;
 mod login;
 mod long_fetch;
 mod recording_storage;
@@ -761,7 +763,7 @@ impl AppState {
 /// Native API middleware. `SILICON_BROWSER_URL` is the separately hosted frontend origin.
 pub fn production_router(state: AppState) -> Router {
     let origin = HeaderValue::from_str(&state.public_origin).expect("AppState validates an HTTP origin");
-    api_middleware(router(state), origin)
+    in_front(api_middleware(routes(state), origin))
 }
 
 fn api_middleware(router: Router, origin: HeaderValue) -> Router {
@@ -787,39 +789,66 @@ fn api_middleware(router: Router, origin: HeaderValue) -> Router {
         .layer(tower_http::sensitive_headers::SetSensitiveRequestHeadersLayer::new([AUTHORIZATION]))
 }
 
-const WEBSITE_SIGN_IN: &str = "/api/v1/auth/attempts";
+const WEBSITE_SIGN_IN: &str = "/v1/auth/attempts";
 
 pub fn router(state: AppState) -> Router {
+    in_front(routes(state))
+}
+
+/// The one place which knows the old address: programs before 4.0 and interfaces call `/api/v1`, everything here is
+/// called `/v1`. It has to see a request before the router chooses a route.
+fn in_front(router: Router) -> Router {
+    Router::new().fallback_service(MapRequest::new(router, |mut request: Request| {
+        let old = request.uri().path_and_query().and_then(|path| path.as_str().strip_prefix("/api/v1/"));
+        if let Some(rest) = old {
+            let mut parts = request.uri().clone().into_parts();
+            // A part of a valid path after a slash is one too.
+            parts.path_and_query = format!("/v1/{rest}").parse().ok();
+            if let Ok(uri) = Uri::from_parts(parts) {
+                *request.uri_mut() = uri;
+                request.extensions_mut().insert(OldAddress);
+            }
+        }
+        request
+    }))
+}
+
+/// The request came to `/api/v1`.
+#[derive(Clone, Copy)]
+struct OldAddress;
+
+fn routes(state: AppState) -> Router {
     Router::new()
+        .route("/health", get(health))
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
-        .route("/api/v1/openapi.json", get(openapi))
-        .route("/api/v1/accounts", get(accounts))
-        .route("/api/v1/auth/attempts", post(login::begin))
-        .route("/api/v1/auth/attempts/{attempt_id}/exchange", post(login::exchange))
-        .route("/api/v1/auth/exchange", post(exchange_auth))
-        .route("/api/v1/auth/refresh", post(refresh_auth))
-        .route("/api/v1/me", get(me))
-        .route("/api/v1/services", get(services))
-        .route("/api/v1/proxy-locations", get(proxy_locations))
-        .route("/api/v1/profiles", get(list_profiles).post(create_profile))
-        .route("/api/v1/profiles/{profile_id}", get(get_profile).patch(update_profile))
-        .route("/api/v1/profiles/{profile_id}/end", post(end_profile))
-        .route("/api/v1/sessions", get(list_sessions).post(create_session))
-        .route("/api/v1/sessions/{session_id}", get(get_session))
-        .route("/api/v1/sessions/{session_id}/end", post(end_session))
-        .route("/api/v1/sessions/{session_id}/live", post(live_session))
-        .route("/api/v1/sessions/{session_id}/live/redeem", post(redeem_live_session))
-        .route("/api/v1/sessions/{session_id}/connection", get(session_connection))
-        .route("/api/v1/recordings", get(list_recordings))
-        .route("/api/v1/recordings/{session_id}", get(get_recording))
-        .route("/api/v1/recordings/{session_id}/request", post(recording_storage::request_recording))
-        .route("/api/v1/recordings/{session_id}/trash", post(trash_recording))
-        .route("/api/v1/usage/limits", get(usage_limits::get_usage_limits))
-        .route("/api/v1/usage", get(list_usage))
-        .route("/api/v1/usage/{session_id}", get(get_usage))
-        .route("/api/v1/search", post(search))
-        .route("/api/v1/fetch", post(long_fetch::fetch))
+        .route("/v1/openapi.json", get(openapi))
+        .route("/v1/accounts", get(accounts))
+        .route("/v1/auth/attempts", post(login::begin))
+        .route("/v1/auth/attempts/{attempt_id}/exchange", post(login::exchange))
+        .route("/v1/auth/exchange", post(exchange_auth))
+        .route("/v1/auth/refresh", post(refresh_auth))
+        .route("/v1/me", get(me))
+        .route("/v1/services", get(services))
+        .route("/v1/proxy-locations", get(proxy_locations))
+        .route("/v1/profiles", get(list_profiles).post(create_profile))
+        .route("/v1/profiles/{profile_id}", get(get_profile).patch(update_profile))
+        .route("/v1/profiles/{profile_id}/end", post(end_profile))
+        .route("/v1/sessions", get(list_sessions).post(create_session))
+        .route("/v1/sessions/{session_id}", get(get_session))
+        .route("/v1/sessions/{session_id}/end", post(end_session))
+        .route("/v1/sessions/{session_id}/live", post(live_session))
+        .route("/v1/sessions/{session_id}/live/redeem", post(redeem_live_session))
+        .route("/v1/sessions/{session_id}/connection", get(session_connection))
+        .route("/v1/recordings", get(list_recordings))
+        .route("/v1/recordings/{session_id}", get(get_recording))
+        .route("/v1/recordings/{session_id}/request", post(recording_storage::request_recording))
+        .route("/v1/recordings/{session_id}/trash", post(trash_recording))
+        .route("/v1/usage/limits", get(usage_limits::get_usage_limits))
+        .route("/v1/usage", get(list_usage))
+        .route("/v1/usage/{session_id}", get(get_usage))
+        .route("/v1/search", post(search))
+        .route("/v1/fetch", post(long_fetch::fetch))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY))
@@ -921,8 +950,8 @@ async fn look_up_identity(state: &AppState, principal: &PrincipalIdentity) -> Re
     Ok((identity, settled))
 }
 
-async fn health() -> impl IntoResponse {
-    success(Health { status: "ok" })
+async fn health() -> &'static str {
+    "ok"
 }
 
 /// Whether to send requests here: not before the database answers, and not once this copy is going away.
@@ -1029,9 +1058,8 @@ async fn proxy_locations(State(state): State<AppState>, _scope: Scope) -> impl I
 async fn list_profiles(
     State(state): State<AppState>,
     scope: Scope,
-    query: Result<Query<ListQuery>, QueryRejection>,
+    query: ListQuery,
 ) -> Result<impl IntoResponse, ApiFailure> {
-    let query = query_payload(query)?;
     reject_profile_filter(query.filter.as_deref())?;
     Ok(list(state.store.profiles_page(&scope.org_id, &scope.identity, &query.page()?).await.map_err(ApiFailure::from)?))
 }
@@ -1255,9 +1283,8 @@ async fn end_profile(
 async fn list_sessions(
     State(state): State<AppState>,
     scope: Scope,
-    query: Result<Query<ListQuery>, QueryRejection>,
+    query: ListQuery,
 ) -> Result<impl IntoResponse, ApiFailure> {
-    let query = query_payload(query)?;
     let mut filter = parse_session_filter(query.filter.as_deref())?;
     if let Some(filter) = &mut filter {
         for predicate in &mut filter.predicates {
@@ -1589,9 +1616,8 @@ async fn session_connection(
 async fn list_recordings(
     State(state): State<AppState>,
     scope: Scope,
-    query: Result<Query<ListQuery>, QueryRejection>,
+    query: ListQuery,
 ) -> Result<impl IntoResponse, ApiFailure> {
-    let query = query_payload(query)?;
     let mut filter = parse_recording_filter(query.filter.as_deref())?;
     if let Some(filter) = &mut filter {
         for predicate in &mut filter.predicates {
@@ -1650,9 +1676,8 @@ async fn get_usage(
 async fn list_usage(
     State(state): State<AppState>,
     scope: Scope,
-    query: Result<Query<ListQuery>, QueryRejection>,
+    query: ListQuery,
 ) -> Result<impl IntoResponse, ApiFailure> {
-    let query = query_payload(query)?;
     let mut filter = parse_usage_filter(query.filter.as_deref())?;
     if let Some(filter) = &mut filter {
         for predicate in &mut filter.predicates {
@@ -1684,17 +1709,27 @@ async fn search(
     Ok(success(result))
 }
 
-#[derive(Serialize)]
-struct Health {
-    status: &'static str,
-}
-
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ListQuery {
     filter: Option<String>,
     limit: Option<usize>,
     cursor: Option<String>,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for ListQuery {
+    type Rejection = ApiFailure;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let Query(mut query) = Query::<Self>::from_request_parts(parts, state)
+            .await
+            .map_err(|_| ApiFailure::bad_request("invalid_query", "query string is invalid"))?;
+        // Programs before 4.0 take what they get for the whole list.
+        if parts.extensions.get::<OldAddress>().is_none() {
+            query.limit = query.limit.or(Some(USUAL_PAGE));
+        }
+        Ok(query)
+    }
 }
 
 impl ListQuery {
@@ -1712,7 +1747,9 @@ impl ListQuery {
     }
 }
 
-/// The largest page a caller may ask for. Without a limit, a list is complete.
+/// Entries on a page when nobody says how many.
+const USUAL_PAGE: usize = 50;
+/// The largest page a caller may ask for. Without a limit, a list under the old address is complete.
 const MAX_PAGE: usize = 200;
 
 /// Cursors are opaque to callers, and encoded so that nobody builds one by hand.
@@ -1769,10 +1806,6 @@ fn success<T: Serialize>(data: T) -> Json<Envelope<T>> {
 
 fn json_payload<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, ApiFailure> {
     payload.map(|Json(value)| value).map_err(|error| ApiFailure::bad_request("invalid_json", error.body_text()))
-}
-
-fn query_payload<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiFailure> {
-    query.map(|Query(value)| value).map_err(|_| ApiFailure::bad_request("invalid_query", "query string is invalid"))
 }
 
 fn bearer(headers: &HeaderMap) -> Result<String, ApiFailure> {
@@ -2345,6 +2378,7 @@ impl ApiFailure {
 
     fn into_api_error(self) -> ApiError {
         ApiError {
+            hint: Some(hints::hint(&self.code).to_owned()),
             code: self.code,
             message: self.message.into(),
             fields: self.fields,
@@ -2653,6 +2687,9 @@ mod tests {
     }
     mod visibility {
         include!("server/visibility_tests.rs");
+    }
+    mod addresses {
+        include!("server/addresses_tests.rs");
     }
     mod copies_contract {
         include!("server/copies_tests.rs");
