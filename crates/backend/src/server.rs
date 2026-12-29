@@ -3,8 +3,9 @@
 //! Every scoped operation validates an Accounts bearer. Provider credentials stay private; an authorized client
 //! receives its sensitive CDP capability and controls the remote browser directly.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::Hash;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 #[cfg(test)]
@@ -88,6 +89,49 @@ const RECORDING_RECONCILIATION_MAX_BACKOFF: Duration = Duration::from_secs(300);
 const LANGUAGE_READY_LIMIT: Duration = Duration::from_secs(3);
 
 const READY_LIMIT: Duration = Duration::from_secs(2);
+/// How long a caller's account isn't looked up in our own database again.
+const KNOWN_FOR: Duration = Duration::from_secs(5 * 60);
+/// Browser Use is asked what a running browser has cost at most this often, however many people watch it.
+const SAMPLE_EVERY: Duration = Duration::from_secs(60);
+
+/// The account, its ID, and when the token ends.
+type CheckedSignIn = (String, Option<String>, i64);
+
+/// What this copy learned a moment ago.
+struct Recent<K, V> {
+    lasts: Duration,
+    entries: Mutex<HashMap<K, (V, Instant)>>,
+}
+
+impl<K: Eq + Hash, V: Clone> Recent<K, V> {
+    /// Then the old ones go, and all of them if that isn't enough.
+    const MOST: usize = 4096;
+
+    fn new(lasts: Duration) -> Self {
+        Self { lasts, entries: Mutex::default() }
+    }
+
+    fn get(&self, key: &K) -> Option<V> {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.get(key).filter(|(_, at)| at.elapsed() < self.lasts).map(|(value, _)| value.clone())
+    }
+
+    /// False when it was there already.
+    fn insert(&self, key: K, value: V) -> bool {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        if entries.get(&key).is_some_and(|(_, at)| at.elapsed() < self.lasts) {
+            return false;
+        }
+        if entries.len() >= Self::MOST {
+            entries.retain(|_, (_, at)| at.elapsed() < self.lasts);
+            if entries.len() >= Self::MOST {
+                entries.clear();
+            }
+        }
+        entries.insert(key, (value, Instant::now()));
+        true
+    }
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -101,6 +145,10 @@ pub struct AppState {
     backend_url: Arc<str>,
     proxy_locations: Arc<Vec<ProxyLocation>>,
     usage_limits: usage_limits::UsageLimitsCache,
+    /// Who is behind a checked sign-in.
+    known: Arc<Recent<CheckedSignIn, Identity>>,
+    /// Sessions whose costs were asked for a moment ago.
+    sampled: Arc<Recent<String, ()>>,
     /// How long a fetch stays silent.
     fetch_patience: Duration,
     language: Option<LanguageKeepers>,
@@ -144,6 +192,8 @@ impl AppState {
             backend_url: Arc::from(BROWSER_BACKEND_URL),
             proxy_locations: Arc::new(default_proxy_locations()),
             usage_limits: usage_limits::UsageLimitsCache::default(),
+            known: Arc::new(Recent::new(KNOWN_FOR)),
+            sampled: Arc::new(Recent::new(SAMPLE_EVERY)),
             fetch_patience: long_fetch::PATIENCE,
             language: None,
             language_wanted: Arc::default(),
@@ -263,7 +313,7 @@ impl AppState {
                     keepers.drop_keeper(session_id);
                 }
             }
-            copies::Message::AccountsChanged => {}
+            copies::Message::AccountsChanged(_) => {}
         }
     }
 
@@ -788,17 +838,47 @@ impl FromRequestParts<AppState> for Scope {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
         let bearer = bearer(&parts.headers).map_err(ApiFailure::before_handler)?;
-        authenticate_scope(state, &bearer).await.map_err(ApiFailure::before_handler)
+        let principal = state.identity.identify(&bearer).await;
+        authenticated(state, principal).await.map_err(ApiFailure::before_handler)
     }
 }
 
-async fn authenticate_scope(state: &AppState, bearer: &str) -> Result<Scope, ApiFailure> {
-    let principal = state.identity.identify(bearer).await.map_err(ApiFailure::from)?;
-    let identity = resolve_identity(state, &principal).await?;
+/// The same for what a sign-out can no longer undo: it starts a browser, ends a profile, or gives out an address
+/// which works without a sign-in. Accounts is asked every time.
+struct LiveScope(Scope);
+
+impl FromRequestParts<AppState> for LiveScope {
+    type Rejection = ApiFailure;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
+        let bearer = bearer(&parts.headers).map_err(ApiFailure::before_handler)?;
+        let principal = state.identity.identify_live(&bearer).await;
+        authenticated(state, principal).await.map(Self).map_err(ApiFailure::before_handler)
+    }
+}
+
+async fn authenticated(
+    state: &AppState,
+    principal: Result<PrincipalIdentity, IdentityError>,
+) -> Result<Scope, ApiFailure> {
+    let principal = principal.map_err(ApiFailure::from)?;
+    let key = (principal.principal_id.clone(), principal.public_id.clone(), principal.expires_at.timestamp());
+    let identity = match state.known.get(&key) {
+        Some(identity) => identity,
+        None => {
+            let (identity, settled) = look_up_identity(state, &principal).await?;
+            if settled {
+                state.known.insert(key, identity.clone());
+            }
+            identity
+        }
+    };
     Ok(Scope { org_id: WORKSPACE.to_owned(), identity, principal })
 }
 
-async fn resolve_identity(state: &AppState, principal: &PrincipalIdentity) -> Result<Identity, ApiFailure> {
+/// Also says whether everything about this account is settled. If not, look again next time.
+async fn look_up_identity(state: &AppState, principal: &PrincipalIdentity) -> Result<(Identity, bool), ApiFailure> {
+    let mut settled = true;
     if state.store.account_subject_retired(&principal.principal_id).await? {
         return Err(ApiFailure::unauthenticated());
     }
@@ -823,18 +903,22 @@ async fn resolve_identity(state: &AppState, principal: &PrincipalIdentity) -> Re
                     public_id = Some(account.public_id);
                 }
                 // An Accounts outage must not activate pending grants or block existing UUID grants.
-                _ => tracing::warn!("pending profile access deferred until Accounts confirms the current ID"),
+                _ => {
+                    settled = false;
+                    tracing::warn!("pending profile access deferred until Accounts confirms the current ID");
+                }
             }
         }
     }
     // Display handles never become owners or ACL aliases.
-    Ok(Identity {
+    let identity = Identity {
         id: principal.principal_id.clone(),
         name: public_id.unwrap_or_else(|| principal.principal_id.clone()),
         kind: principal.kind,
         tags: Vec::new(),
         verified_aliases: Vec::new(),
-    })
+    };
+    Ok((identity, settled))
 }
 
 async fn health() -> impl IntoResponse {
@@ -920,7 +1004,7 @@ async fn refresh_auth(
 }
 
 async fn auth_session(state: &AppState, exchanged: ExchangedAuth) -> Result<AuthSession, ApiFailure> {
-    let identity = resolve_identity(state, &exchanged.identity).await?;
+    let (identity, _) = look_up_identity(state, &exchanged.identity).await?;
     Ok(AuthSession {
         access_token: exchanged.access_token,
         refresh_token: exchanged.refresh_token,
@@ -1153,7 +1237,7 @@ async fn update_profile(
 
 async fn end_profile(
     State(state): State<AppState>,
-    scope: Scope,
+    LiveScope(scope): LiveScope,
     Path(profile_id): Path<String>,
     payload: Result<Json<ProfileEnd>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiFailure> {
@@ -1208,7 +1292,7 @@ async fn get_session(
 
 async fn create_session(
     State(state): State<AppState>,
-    scope: Scope,
+    LiveScope(scope): LiveScope,
     headers: HeaderMap,
     payload: Result<Json<SessionCreate>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiFailure> {
@@ -1401,7 +1485,7 @@ async fn end_claimed_session(
 
 async fn live_session(
     State(state): State<AppState>,
-    scope: Scope,
+    LiveScope(scope): LiveScope,
     Path(session_id): Path<String>,
 ) -> Result<impl IntoResponse, ApiFailure> {
     let session = state.store.session(&scope.org_id, &scope.identity, &session_id).await.map_err(ApiFailure::from)?;
@@ -1436,7 +1520,7 @@ async fn live_session(
 
 async fn redeem_live_session(
     State(state): State<AppState>,
-    scope: Scope,
+    LiveScope(scope): LiveScope,
     Path(session_id): Path<String>,
     payload: Result<Json<LiveRedeemRequest>, JsonRejection>,
 ) -> Result<Response, ApiFailure> {
@@ -1479,7 +1563,7 @@ async fn redeem_live_session(
 
 async fn session_connection(
     State(state): State<AppState>,
-    scope: Scope,
+    LiveScope(scope): LiveScope,
     Path(session_id): Path<String>,
 ) -> Result<Response, ApiFailure> {
     if state.practice
@@ -2050,7 +2134,7 @@ fn provider_browser_is_terminal(session: &ProviderBrowserSession) -> bool {
 /// provider-availability dependency. Final stop/reaper sampling remains the
 /// authoritative lifecycle boundary.
 async fn refresh_active_usage(state: &AppState, scope: &Scope, session: &Session) -> bool {
-    if state.practice || session.status != SessionStatus::Active {
+    if state.practice || session.status != SessionStatus::Active || !state.sampled.insert(session.id.clone(), ()) {
         return false;
     }
     let sampled = async {

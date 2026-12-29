@@ -50,8 +50,11 @@ What the copies share in Postgres, so that nothing happens twice and nothing is 
 What each copy keeps in its own memory. Losing it, or having it six times, only makes a limit softer or an answer a
 little older:
 
-- **Who somebody is, for 15 seconds.** A message from Accounts clears it on all copies at once. If a copy misses the
-  message, the 15 seconds are the most.
+- **Who somebody is.** Accounts is asked once about each sign-in, and tells every copy over a connection of its own when
+  one ends. While that connection is down, an answer counts for 3 minutes at most. The webhook makes all copies ask
+  again about the account it names. Before it starts a browser, ends a profile, or gives out a live or control address,
+  a copy always asks.
+- **When it last asked what a running browser has cost,** once a minute at most.
 - **The queue for searches and fetches.** Each copy takes turns between people by itself, so somebody whose requests
   reach several copies gets more turns. The limit of requests to TinyFish still counts for all copies together.
 - **How many browsers our account at Browser Use may run,** for one minute. It is only shown, never used to decide.
