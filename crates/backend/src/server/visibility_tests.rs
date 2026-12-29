@@ -5,30 +5,30 @@ const CALLER: &str = "0080c488-a9e9-4c22-aa91-1c7a639f1d7b";
 /// Every call which takes the ID of a profile, a session or its recording, with a body it would accept.
 fn calls(profile: &str, session: &str) -> Vec<(&'static str, String, Option<Value>)> {
     vec![
-        ("GET", format!("/api/profiles/{profile}"), None),
-        ("PATCH", format!("/api/profiles/{profile}"), Some(json!({ "name": "Renamed" }))),
-        ("PATCH", format!("/api/profiles/{profile}"), Some(json!({ "access": [] }))),
-        ("POST", format!("/api/profiles/{profile}/end"), Some(json!({ "note": "done" }))),
+        ("GET", format!("/api/v1/profiles/{profile}"), None),
+        ("PATCH", format!("/api/v1/profiles/{profile}"), Some(json!({ "name": "Renamed" }))),
+        ("PATCH", format!("/api/v1/profiles/{profile}"), Some(json!({ "access": [] }))),
+        ("POST", format!("/api/v1/profiles/{profile}/end"), Some(json!({ "note": "done" }))),
         (
             "POST",
-            "/api/sessions".into(),
+            "/api/v1/sessions".into(),
             Some(json!({ "profile_id": profile, "name": "Work", "description": "A task", "ttl": "15m" })),
         ),
-        ("GET", format!("/api/sessions/{session}"), None),
-        ("POST", format!("/api/sessions/{session}/end"), Some(json!({ "note": "done" }))),
-        ("POST", format!("/api/sessions/{session}/live"), None),
-        ("POST", format!("/api/sessions/{session}/live/redeem"), Some(json!({ "grant": "sb1.unknown" }))),
-        ("GET", format!("/api/sessions/{session}/connection"), None),
-        ("GET", format!("/api/sessions/{session}/logs"), None),
-        ("POST", format!("/api/sessions/{session}/commands"), Some(json!({}))),
-        ("GET", format!("/api/recordings/{session}"), None),
-        ("POST", format!("/api/recordings/{session}/request"), None),
-        ("POST", format!("/api/recordings/{session}/trash"), None),
-        ("GET", format!("/api/usage/{session}"), None),
-        ("GET", format!("/api/sessions?filter=profile:{profile}"), None),
-        ("GET", format!("/api/recordings?filter=profile:{profile}"), None),
-        ("GET", format!("/api/usage?filter=profile:{profile}"), None),
-        ("GET", format!("/api/usage?filter=session:{session}"), None),
+        ("GET", format!("/api/v1/sessions/{session}"), None),
+        ("POST", format!("/api/v1/sessions/{session}/end"), Some(json!({ "note": "done" }))),
+        ("POST", format!("/api/v1/sessions/{session}/live"), None),
+        ("POST", format!("/api/v1/sessions/{session}/live/redeem"), Some(json!({ "grant": "sb1.unknown" }))),
+        ("GET", format!("/api/v1/sessions/{session}/connection"), None),
+        ("GET", format!("/api/v1/sessions/{session}/logs"), None),
+        ("POST", format!("/api/v1/sessions/{session}/commands"), Some(json!({}))),
+        ("GET", format!("/api/v1/recordings/{session}"), None),
+        ("POST", format!("/api/v1/recordings/{session}/request"), None),
+        ("POST", format!("/api/v1/recordings/{session}/trash"), None),
+        ("GET", format!("/api/v1/usage/{session}"), None),
+        ("GET", format!("/api/v1/sessions?filter=profile:{profile}"), None),
+        ("GET", format!("/api/v1/recordings?filter=profile:{profile}"), None),
+        ("GET", format!("/api/v1/usage?filter=profile:{profile}"), None),
+        ("GET", format!("/api/v1/usage?filter=session:{session}"), None),
     ]
 }
 
@@ -49,14 +49,14 @@ async fn the_same_answer_for_everything_a_person_cannot_see() {
     let (_, _, body) = request(
         &fixture.app,
         "POST",
-        "/api/profiles",
+        "/api/v1/profiles",
         auth,
         Some(json!({ "name": "Private", "location": "us" })),
     )
     .await;
     let profile = data(&body)["id"].as_str().unwrap().to_owned();
     let start = json!({ "profile_id": profile, "name": "Private", "description": "A task", "ttl": "15m" });
-    let (status, _, body) = request(&fixture.app, "POST", "/api/sessions", auth, Some(start)).await;
+    let (status, _, body) = request(&fixture.app, "POST", "/api/v1/sessions", auth, Some(start)).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     let live = data(&body)["id"].as_str().unwrap().to_owned();
     let ended = seed_pending_recording_resolution(&fixture, "private", Utc::now()).await.id;

@@ -38,7 +38,7 @@ from http.client import HTTPConnection
 from pathlib import Path
 
 NORMAL, NOBODY, OTHER, WRONG = "normal", "without sign-in", "somebody else", "wrong input"
-API = "/api"
+API = "/api/v1"
 NOT_THERE = "01a2ab33-7c26-7fe3-826c-5df812a60a0c"
 IDS = {name: f"{0xA1 + place:08x}-0000-4000-8000-0000000000{0xA1 + place:02x}"
        for place, name in enumerate(["alice", "bob", "carol", "dave", "scout", "helper", "dora"])}
@@ -228,7 +228,7 @@ def fact(good, name, what, expected="", came=""):
 
 def documented_shape(answer):
     """Every good answer has to look the way openapi.json says."""
-    if not SPEC or answer.status != 200 or not answer.path.startswith("/api/") or answer.path.endswith(".json"):
+    if not SPEC or answer.status != 200 or not answer.path.startswith("/api/v1/") or answer.path.endswith(".json"):
         return
     described = SPEC["paths"].get(template(answer.method, answer.path), {}).get(answer.method.lower())
     if not described:
@@ -390,14 +390,14 @@ def interfaces_on_other_sites():
         return answer.headers.get("access-control-allow-origin")
 
     foreign = "https://interface.example"
-    fact(allowed("/sessions", foreign) == foreign, "OPTIONS /api/sessions", "a page of another site may call",
+    fact(allowed("/sessions", foreign) == foreign, "OPTIONS /api/v1/sessions", "a page of another site may call",
          foreign, allowed("/sessions", foreign))
-    fact(allowed("/auth/attempts", foreign) is None, "OPTIONS /api/auth/attempts",
+    fact(allowed("/auth/attempts", foreign) is None, "OPTIONS /api/v1/auth/attempts",
          "another site may not start the website's sign-in", None, allowed("/auth/attempts", foreign))
-    fact(allowed("/auth/attempts", OPTIONS.website) == OPTIONS.website, "OPTIONS /api/auth/attempts",
+    fact(allowed("/auth/attempts", OPTIONS.website) == OPTIONS.website, "OPTIONS /api/v1/auth/attempts",
          "the website may", OPTIONS.website, allowed("/auth/attempts", OPTIONS.website))
     answer = ask("alice", "GET", "/me", origin=foreign)
-    fact("x-request-id" in (answer.headers.get("access-control-expose-headers") or ""), "GET /api/me",
+    fact("x-request-id" in (answer.headers.get("access-control-expose-headers") or ""), "GET /api/v1/me",
          "a page may read the request id", "x-request-id", answer.headers.get("access-control-expose-headers"))
 
 
@@ -871,7 +871,7 @@ def ending(session):
     expect(ask("alice", "POST", f"/sessions/{NOT_THERE}/end", {"note": "x"}), WRONG, "an unknown session", 404,
            "not_found")
     expect_same(ask("bob", "POST", path, {"note": "x"}), ask("bob", "POST", f"/sessions/{NOT_THERE}/end", {"note": "x"}))
-    fact(stops(session) == 0, "POST /api/sessions/{session_id}/end [somebody else]", "and nothing was stopped", 0,
+    fact(stops(session) == 0, "POST /api/v1/sessions/{session_id}/end [somebody else]", "and nothing was stopped", 0,
          stops(session))
     done = ask("alice", "POST", path, {"note": "Prices saved"}, copy=1)
     expect(done, NORMAL, "started on copy 1, ended on copy 2", 200, {
@@ -890,7 +890,7 @@ def ending(session):
     lost = new_session()["id"]
     next_answer("browser-use", "PATCH /api/v3/browsers", status=500, after=True)
     expect(end(lost), "outside fails", "a stop whose answer got lost still counts", 200, {"status": "ended"})
-    fact(stops(lost) == 1, "POST /api/sessions/{session_id}/end [outside fails]", "and was sent once", 1, stops(lost))
+    fact(stops(lost) == 1, "POST /api/v1/sessions/{session_id}/end [outside fails]", "and was sent once", 1, stops(lost))
     stuck = new_session()["id"]
     next_answer("browser-use", "PATCH /api/v3/browsers", status=500)
     expect(end(stuck), "outside fails", "Browser Use does not stop it", 502, "provider_failure")
@@ -1012,7 +1012,7 @@ def usage(session):
     before = at_provider(running)["looks"]
     expect(ask("bob", "GET", f"/usage/{running}"), NORMAL, "a running session is brought up to date", 200,
            {"cost": {"browser": {"micros": 1000}}})
-    fact(at_provider(running)["looks"] > before, "GET /api/usage/{session_id} [normal]", "by asking Browser Use",
+    fact(at_provider(running)["looks"] > before, "GET /api/v1/usage/{session_id} [normal]", "by asking Browser Use",
          "one look", at_provider(running)["looks"] - before)
     next_answer("browser-use", "^GET /api/v3/browsers", status=500)
     expect(ask("bob", "GET", f"/usage/{running}"), "outside fails", "and still answers when Browser Use fails", 200)

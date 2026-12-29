@@ -4,16 +4,16 @@ Start real browsers, let people watch and take over, keep their recordings, and
 read the web, from your own interface, app or script.
 
 - **Base URL:** `https://backend.browser.teamofsilicons.com`
-- **API paths:** unversioned, under the `/api` prefix
+- **Version:** `v1`, in every path
 - **App ID in Silicon Accounts:** `browser`
-- **Every field and error:** [`/api/openapi.json`](https://backend.browser.teamofsilicons.com/api/openapi.json) (OpenAPI 3.1)
+- **Every field and error:** [`/api/v1/openapi.json`](https://backend.browser.teamofsilicons.com/api/v1/openapi.json) (OpenAPI 3.1)
 - **From Rust:** the [`silicon-browser` client](../crates/client/README.md) covers all of it
 - **License:** free for any use, see [License](#license)
 
 ## Start a browser in three requests
 
 ```sh
-API=https://backend.browser.teamofsilicons.com/api
+API=https://backend.browser.teamofsilicons.com/api/v1
 
 # 1. Start an empty browser for 15 minutes.
 curl "$API/sessions" -H "Authorization: Bearer $TOKEN" \
@@ -67,7 +67,7 @@ Authorization: Bearer ACCESS_TOKEN
 3. Take `apps["browser"].access_token` from the sign-in response and send it as above.
 
 ```js
-const API = 'https://backend.browser.teamofsilicons.com/api';
+const API = 'https://backend.browser.teamofsilicons.com/api/v1';
 const token = session.apps['browser'].access_token;
 
 const answer = await fetch(`${API}/profiles?limit=20`, {
@@ -146,37 +146,37 @@ doesn't exist. Something you may see but not change answers `403 forbidden`.
 | | |
 | --- | --- |
 | **Account** | |
-| `GET /api/me` | The account this token belongs to |
-| `GET /api/services` | What this server offers now, such as `["profile","session","search"]` |
+| `GET /api/v1/me` | The account this token belongs to |
+| `GET /api/v1/services` | What this server offers now, such as `["profile","session","search"]` |
 | **Profiles**: browsers that stay signed in | |
-| `GET /api/proxy-locations` | Countries a profile can browse from |
-| `GET /api/profiles` | List |
-| `POST /api/profiles` | Create |
-| `GET /api/profiles/{id}` | Read |
-| `PATCH /api/profiles/{id}` | Rename or share |
-| `POST /api/profiles/{id}/end` | Retire |
+| `GET /api/v1/proxy-locations` | Countries a profile can browse from |
+| `GET /api/v1/profiles` | List |
+| `POST /api/v1/profiles` | Create |
+| `GET /api/v1/profiles/{id}` | Read |
+| `PATCH /api/v1/profiles/{id}` | Rename or share |
+| `POST /api/v1/profiles/{id}/end` | Retire |
 | **Sessions**: running browsers | |
-| `GET /api/sessions` | List |
-| `POST /api/sessions` | Start |
-| `GET /api/sessions/{id}` | Read |
-| `POST /api/sessions/{id}/end` | End |
-| `GET /api/sessions/{id}/connection` | Address for controlling it |
-| `POST /api/sessions/{id}/live` | Link for watching it |
-| `POST /api/sessions/{id}/live/redeem` | Address for showing it in your page |
+| `GET /api/v1/sessions` | List |
+| `POST /api/v1/sessions` | Start |
+| `GET /api/v1/sessions/{id}` | Read |
+| `POST /api/v1/sessions/{id}/end` | End |
+| `GET /api/v1/sessions/{id}/connection` | Address for controlling it |
+| `POST /api/v1/sessions/{id}/live` | Link for watching it |
+| `POST /api/v1/sessions/{id}/live/redeem` | Address for showing it in your page |
 | **Recordings** | |
-| `GET /api/recordings` | List |
-| `GET /api/recordings/{session_id}` | Read, with the link to the video |
-| `POST /api/recordings/{session_id}/request` | Ask for an archived video |
-| `POST /api/recordings/{session_id}/trash` | Trash |
+| `GET /api/v1/recordings` | List |
+| `GET /api/v1/recordings/{session_id}` | Read, with the link to the video |
+| `POST /api/v1/recordings/{session_id}/request` | Ask for an archived video |
+| `POST /api/v1/recordings/{session_id}/trash` | Trash |
 | **Usage** | |
-| `GET /api/usage` | List by session |
-| `GET /api/usage/{session_id}` | One session |
-| `GET /api/usage/limits` | How many browsers can run at once |
+| `GET /api/v1/usage` | List by session |
+| `GET /api/v1/usage/{session_id}` | One session |
+| `GET /api/v1/usage/limits` | How many browsers can run at once |
 | **Reading the web** | |
-| `POST /api/search` | Search |
-| `POST /api/fetch` | Read pages as Markdown, HTML or JSON |
+| `POST /api/v1/search` | Search |
+| `POST /api/v1/fetch` | Read pages as Markdown, HTML or JSON |
 
-The [OpenAPI document](https://backend.browser.teamofsilicons.com/api/openapi.json)
+The [OpenAPI document](https://backend.browser.teamofsilicons.com/api/v1/openapi.json)
 has the fields, limits, errors and a full example for each one. It is generated
 from the server's own types.
 
@@ -517,8 +517,8 @@ is 1.25 USD.
 
 ## Versions
 
-API paths have no version segment. New fields, operations and error codes are additive,
-with existing meanings kept stable. `/sessions/{id}/commands` and
+New fields, operations and error codes can appear in `v1`. Nothing is removed from it
+or changes its meaning without a new version. `/sessions/{id}/commands` and
 `/sessions/{id}/logs` were removed for privacy and answer `410 command_history_removed`:
 Browser does not see or keep what you do in a browser.
 
@@ -545,7 +545,7 @@ live links and recording links.
 
 ## For the Browser website only
 
-`POST /api/auth/attempts` and `POST /api/auth/attempts/{attempt_id}/exchange`
+`POST /api/v1/auth/attempts` and `POST /api/v1/auth/attempts/{attempt_id}/exchange`
 belong to the sign-in on the Browser website, and browsers on other origins can't call
 them. The website starts with `{"identity_kind":"carbon"}` and gets `attempt_id`,
 `state` and `authorize_url`; Browser owns the PKCE verifier. After the registered

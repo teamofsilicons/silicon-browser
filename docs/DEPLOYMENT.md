@@ -37,7 +37,7 @@ sign-ins of one Accounts mean nothing to another. Start with a new `SB_DATABASE_
 
 Any website may call the API with an access token: it answers every origin, never
 with credentials, and lets browsers remember that for two hours. Only the website's
-own sign-in, `/api/auth/attempts*`, is limited to
+own sign-in, `/api/v1/auth/attempts*`, is limited to
 `SILICON_BROWSER_URL`. Do not add CORS
 headers in Caddy.
 
@@ -200,7 +200,7 @@ the addresses that can carry a sign-in code or a live invitation. Files under
 `/fonts/` and `/art/` carry a version in their name: change the name when you
 change the file.
 
-After a deployment, verify the table above, and that `/api/me` returns 404. The
+After a deployment, verify the table above, and that `/api/v1/me` returns 404. The
 dashboard's `Content-Security-Policy` must name the backend in `connect-src`, and the
 public pages' must say `connect-src 'none'`. To roll back, promote the previous
 deployment in Vercel. A page loads all its files when it opens, so a tab opened on an

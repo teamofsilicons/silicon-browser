@@ -327,14 +327,14 @@ impl AccountsIdentityProvider {
         if named_issuer(token).is_some_and(|issuer| issuer != published.issuer) {
             return Err(IdentityError::Unauthenticated);
         }
-        let claims: Introspection = self.post("oauth/introspect", &[("token", token)]).await?;
+        let claims: Introspection = self.post("v1/oauth/introspect", &[("token", token)]).await?;
         identity_from_claims(claims, &published.issuer, &self.app_id)
     }
     async fn exchange(&self, fields: &[(&str, &str)]) -> Result<ExchangedAuth, IdentityError> {
         // First, because the answer is needed afterwards and what follows works only once.
         self.published().await.map_err(not_taken)?;
         // Accounts burns codes and rotates refresh tokens. Never replay this request automatically.
-        let token: TokenResponse = self.post("oauth/token", fields).await.map_err(|error| match error {
+        let token: TokenResponse = self.post("v1/oauth/token", fields).await.map_err(|error| match error {
             // Only this answer, `invalid_grant`, is about the token itself.
             IdentityError::Unauthenticated => not_taken(error),
             error => error,
@@ -398,7 +398,7 @@ impl IdentityProvider for AccountsIdentityProvider {
         if !by_uuid {
             actor_id(selector, "access").map_err(|_| input("access", "expected a Carbon or Silicon ID"))?;
         }
-        let path = if by_uuid { "accounts/" } else { "accounts/by-id/" };
+        let path = if by_uuid { "v1/accounts/" } else { "v1/accounts/by-id/" };
         let mut url = self.base.join(path).map_err(|_| input("accounts_backend_url", "invalid Accounts endpoint"))?;
         url.path_segments_mut()
             .map_err(|_| input("accounts_backend_url", "invalid Accounts endpoint"))?
@@ -462,7 +462,7 @@ impl IdentityProvider for AccountsIdentityProvider {
     }
     async fn revoke_application_token(&self, token: &str, _: &str) -> Result<(), IdentityError> {
         self.published().await?;
-        let _: serde_json::Value = self.post("oauth/revoke", &[("token", token)]).await?;
+        let _: serde_json::Value = self.post("v1/oauth/revoke", &[("token", token)]).await?;
         if let Some(cache) = &self.cache {
             cache.invalidate();
         }
@@ -640,7 +640,7 @@ mod tests {
     const ISSUER: &str = "https://accounts.example";
     fn published(origin: &str) -> String {
         json!({"issuer":ISSUER,"authorization_endpoint":"https://accounts.example/authorize",
-            "token_endpoint":format!("{origin}/oauth/token")})
+            "token_endpoint":format!("{origin}/v1/oauth/token")})
         .to_string()
     }
     fn claims(issuer: &str) -> serde_json::Value {
@@ -722,7 +722,7 @@ mod tests {
             assert_eq!(request.target, "/.well-known/openid-configuration");
             assert!(!request.headers.to_ascii_lowercase().contains("authorization:"));
             let request = requests.recv().await.unwrap();
-            assert_eq!(request.target, "/oauth/token");
+            assert_eq!(request.target, "/v1/oauth/token");
             assert!(request.headers.to_ascii_lowercase().contains("authorization: basic "));
             let form: HashMap<_, _> = url::form_urlencoded::parse(&request.body).into_owned().collect();
             assert_eq!(form["grant_type"], grant);
@@ -731,7 +731,7 @@ mod tests {
                 assert_eq!(form["redirect_uri"], "https://browser.example/auth/callback");
             }
 
-            assert_eq!(requests.recv().await.unwrap().target, "/oauth/introspect");
+            assert_eq!(requests.recv().await.unwrap().target, "/v1/oauth/introspect");
             task.await.unwrap();
         }
     }
@@ -752,7 +752,7 @@ mod tests {
         );
         let request = requests.recv().await.unwrap();
         assert_eq!(request.method, "GET");
-        assert_eq!(request.target, "/accounts/by-id/c:ada");
+        assert_eq!(request.target, "/v1/accounts/by-id/c:ada");
         assert!(request.headers.to_ascii_lowercase().contains("authorization: basic "));
         task.await.unwrap();
     }
@@ -791,7 +791,7 @@ mod tests {
         let (base, mut requests, task) = spawn_json_server(vec![(200, valid.to_string())]).await;
         let provider = AccountsIdentityProvider::connect(&base, "browser".into(), "sa_app_test".into()).await.unwrap();
         assert_eq!(provider.lookup_account(uuid).await.unwrap().unwrap().public_id, "si:renamed");
-        assert_eq!(requests.recv().await.unwrap().target, format!("/accounts/{uuid}"));
+        assert_eq!(requests.recv().await.unwrap().target, format!("/v1/accounts/{uuid}"));
         task.await.unwrap();
         for (field, wrong) in [
             ("uuid", "bc0f6684-df51-4d9f-b945-bbdf88e599ad"),
@@ -839,7 +839,8 @@ mod tests {
             assert_eq!(provider.identify(&token(other)).await, Err(IdentityError::Unauthenticated));
         }
         provider.identify(&token(ISSUER)).await.unwrap();
-        for target in ["/.well-known/openid-configuration", "/.well-known/openid-configuration", "/oauth/introspect"] {
+        for target in ["/.well-known/openid-configuration", "/.well-known/openid-configuration", "/v1/oauth/introspect"]
+        {
             assert_eq!(requests.recv().await.unwrap().target, target);
         }
         task.await.unwrap();

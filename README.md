@@ -99,7 +99,7 @@ can use: start browsers, embed the live view, control them with Playwright, read
 recordings and usage, search and fetch.
 
 - [Interface API guide](docs/API.md): sign-in, permissions, examples, errors, limits
-- [OpenAPI 3.1 document](docs/openapi.json), also served at `/api/openapi.json`
+- [OpenAPI 3.1 document](docs/openapi.json), also served at `/api/v1/openapi.json`
 - [Rust client](crates/client/README.md)
 - Ideas: [watch and take over](docs/interfaces/watch-and-take-over.md),
   [stay signed in](docs/interfaces/stay-signed-in.md),

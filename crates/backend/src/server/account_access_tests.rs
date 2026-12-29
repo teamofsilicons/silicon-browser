@@ -24,7 +24,7 @@ async fn accounts_fixture() -> Fixture {
 
 async fn create(fixture: &Fixture, access: Value) -> Value {
     let (status, _, body) = request(
-        &fixture.app, "POST", "/api/profiles", Some(("oat_owner", "browser")),
+        &fixture.app, "POST", "/api/v1/profiles", Some(("oat_owner", "browser")),
         Some(json!({"name":"Shared profile","location":"in","access":access})),
     ).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
@@ -37,7 +37,7 @@ async fn ids_resolve_globally_and_pending_ids_bind_once_on_verified_sign_in() {
     let carbon = account(CARBON, "c:alice", IdentityKind::Carbon);
     fixture.identity.set_account_lookup("c:alice", Ok(Some(carbon.clone())));
     let profile = create(&fixture, json!(["c:alice", "@c:alice", "si:future"])).await;
-    let path = format!("/api/profiles/{}", profile["id"].as_str().unwrap());
+    let path = format!("/api/v1/profiles/{}", profile["id"].as_str().unwrap());
     assert_eq!(profile["access"], json!([format!("@{OWNER}"), format!("@{CARBON}"), "@si:future"]));
     assert_eq!(profile["access_grants"][1], json!({"selector":format!("@{CARBON}"),"id":"c:alice","pending":false}));
     assert_eq!(profile["access_grants"][2], json!({"selector":"@si:future","id":"si:future","pending":true}));
@@ -69,7 +69,7 @@ async fn ids_resolve_globally_and_pending_ids_bind_once_on_verified_sign_in() {
 async fn stale_display_ids_and_accounts_outages_cannot_claim_pending_access() {
     let fixture = accounts_fixture().await;
     let pending = create(&fixture, json!(["si:reserved"])).await;
-    let path = format!("/api/profiles/{}", pending["id"].as_str().unwrap());
+    let path = format!("/api/v1/profiles/{}", pending["id"].as_str().unwrap());
     let worker = account(WORKER, "si:reserved", IdentityKind::Silicon);
     sign_in(&fixture, "worker", &worker);
     fixture.identity.set_account_lookup(WORKER, Ok(Some(account(WORKER, "si:renamed", IdentityKind::Silicon))));
@@ -79,14 +79,14 @@ async fn stale_display_ids_and_accounts_outages_cannot_claim_pending_access() {
         kind: UpstreamFailure::Unavailable, request_id: None, retry_after: None,
     }));
     assert_eq!(request(&fixture.app, "GET", &path, Some(("worker", "browser")), None).await.0, StatusCode::NOT_FOUND);
-    let available_path = format!("/api/profiles/{}", available["id"].as_str().unwrap());
+    let available_path = format!("/api/v1/profiles/{}", available["id"].as_str().unwrap());
     assert_eq!(request(&fixture.app, "GET", &available_path, Some(("worker", "browser")), None).await.0, StatusCode::OK);
     // An upstream failure during creation cannot leave a pending grant or create a provider profile.
     fixture.identity.set_account_lookup("si:outage", Err(IdentityError::Upstream {
         kind: UpstreamFailure::RateLimited, request_id: None, retry_after: None,
     }));
     let count = fixture.browser.state.lock().unwrap().profiles.len();
-    let (status, _, _) = request(&fixture.app, "POST", "/api/profiles", Some(("oat_owner", "browser")),
+    let (status, _, _) = request(&fixture.app, "POST", "/api/v1/profiles", Some(("oat_owner", "browser")),
         Some(json!({"name":"Must fail","location":"in","access":["si:outage"]}))).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(fixture.browser.state.lock().unwrap().profiles.len(), count);
@@ -97,7 +97,7 @@ async fn stale_display_ids_and_accounts_outages_cannot_claim_pending_access() {
 async fn removing_a_pending_grant_before_join_prevents_later_access() {
     let fixture = accounts_fixture().await;
     let profile = create(&fixture, json!(["c:later"])).await;
-    let path = format!("/api/profiles/{}", profile["id"].as_str().unwrap());
+    let path = format!("/api/v1/profiles/{}", profile["id"].as_str().unwrap());
     assert_eq!(request(&fixture.app, "PATCH", &path, Some(("oat_owner", "browser")), Some(json!({"access":[]}))).await.0, StatusCode::OK);
     let carbon = account(CARBON, "c:later", IdentityKind::Carbon);
     sign_in(&fixture, "carbon", &carbon);
