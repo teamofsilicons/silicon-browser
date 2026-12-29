@@ -4,9 +4,11 @@
 //! each answer before asking its next question. Many of those answers are already
 //! known: it asks for the browser's version before every command to see whether the
 //! connection works, and turns on features which are still on. A click waits for
-//! the pointer to move, then to press, then to release.
+//! the pointer to move, then to press, then to release. And after reading a page it
+//! asks where the page is.
 //!
-//! The relay answers what it knows and lets a click's steps travel together.
+//! The relay answers what it knows, lets the steps of a click or a key travel together,
+//! and asks for a page's address along with the question before it.
 //! Everything else passes through unchanged and in order. It asks the browser to
 //! compress what it sends, which the controller cannot: a page's accessibility tree
 //! shrinks more than tenfold. It also notices a dead
@@ -39,6 +41,8 @@ use tokio_util::compat::{Compat, TokioAsyncReadCompatExt};
 
 /// A relay without a controller has no purpose.
 const IDLE: Duration = Duration::from_secs(20);
+/// How soon it notices that its session was ended.
+const LOOK: Duration = Duration::from_secs(1);
 const CONNECT: Duration = Duration::from_secs(20);
 const PING: Duration = Duration::from_secs(5);
 /// No answer to several pings means the connection is gone.
@@ -54,13 +58,14 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
 
 type Socket = Builder<Compat<Box<dyn Stream>>>;
 
-/// Serve one browser until its session expires or its controller has been gone for a while.
+/// Serve one browser until its session expires, or its controller has been gone for a while or for good.
 /// `endpoint` resolves to its WebSocket while the controller is still starting.
 pub async fn serve(
     listener: TcpListener,
     token: String,
     endpoint: impl Future<Output = Result<Result<String, silicon_browser::Error>, JoinError>> + Send + 'static,
     expires_at: DateTime<Utc>,
+    wanted: impl Fn() -> bool,
 ) -> io::Result<()> {
     let path = format!("/{token}");
     let lifetime = expires_at.signed_duration_since(Utc::now()).to_std().unwrap_or_default();
@@ -72,6 +77,7 @@ pub async fn serve(
         connect(browser).await
     }));
     let mut bridges = JoinSet::new();
+    let mut used = tokio::time::Instant::now();
     loop {
         let alone = bridges.is_empty();
         tokio::select! {
@@ -79,8 +85,12 @@ pub async fn serve(
                 let (stream, _) = accepted?;
                 bridges.spawn(attend(stream, path.clone(), browser.clone(), early.take()));
             }
-            Some(_) = bridges.join_next(), if !alone => {}
-            () = tokio::time::sleep(IDLE), if alone => return Ok(()),
+            Some(_) = bridges.join_next(), if !alone => used = tokio::time::Instant::now(),
+            () = tokio::time::sleep(LOOK), if alone => {
+                if used.elapsed() >= IDLE || !wanted() {
+                    return Ok(());
+                }
+            }
             () = &mut expiry => return Ok(()),
         }
     }
@@ -316,6 +326,9 @@ async fn relay(
                 if forward {
                     say(browser, request).await?;
                 }
+                for question in known.early.drain(..) {
+                    say(browser, question).await?;
+                }
                 if let Some(answer) = answer {
                     say(controller, answer).await?;
                 }
@@ -328,8 +341,8 @@ async fn relay(
                 if known.incoming(&answer) {
                     say(controller, answer).await?;
                 }
-                for failure in known.closed.drain(..) {
-                    say(controller, failure).await?;
+                for answer in known.extra.drain(..) {
+                    say(controller, answer).await?;
                 }
             }
             _ = ping.tick() => {
@@ -357,8 +370,73 @@ struct Known {
     answered: HashSet<u64>,
     /// Requests a tab has not answered yet.
     waiting: HashMap<u64, String>,
-    /// Failures for tabs which closed before they answered.
-    closed: Vec<String>,
+    /// What the controller hears besides: failures for tabs which closed before they answered, and
+    /// answers to questions which were asked early.
+    extra: Vec<String>,
+    /// Questions for the browser which the controller has not asked yet.
+    early: Vec<String>,
+    ahead: Vec<Ahead>,
+    early_ids: u64,
+    /// Tabs whose last request was to open an address.
+    opening: HashSet<String>,
+}
+
+/// A question which the relay asked before the controller did.
+struct Ahead {
+    id: u64,
+    session: String,
+    expression: &'static str,
+    state: Early,
+}
+enum Early {
+    Asked,
+    /// The controller has asked too, and waits under this ID.
+    Awaited(u64),
+    Answered(Box<RawValue>),
+}
+
+/// The controller counts from 1, and a browser reads no larger number than about 2.1 billion.
+const FIRST_EARLY_ID: u64 = 2_000_000_000;
+const ADDRESS: &str = "location.href";
+const TITLE: &str = "document.title";
+/// The controller asks for the address after each of these two, which only read: `get text`, and what a snapshot
+/// adds about clickable elements. Compare them with every new version of the controller.
+const READS_TEXT: &str = "function() { return this.innerText || this.textContent";
+const FINDS_CLICKABLE: &str = "(function() {\n    var results = [];\n    if (!document.body) return";
+/// `fill` puts the focus on a field, then selects what is in it, then types.
+const FOCUSES: &str = "function() { this.focus(); }";
+/// The page is, or will be, another one.
+const MOVES: [&str; 5] = [
+    "Page.frameNavigated",
+    "Page.navigatedWithinDocument",
+    "Page.frameStartedLoading",
+    "Page.frameStartedNavigating",
+    "Runtime.executionContextsCleared",
+];
+
+#[derive(Deserialize)]
+struct Question<'a> {
+    #[serde(borrow, default)]
+    expression: Cow<'a, str>,
+    #[serde(borrow, default, rename = "functionDeclaration")]
+    function: Cow<'a, str>,
+    #[serde(default, rename = "awaitPromise")]
+    awaits: bool,
+    #[serde(default, rename = "returnByValue")]
+    by_value: bool,
+    /// Everything else a caller may say, such as another context: then it is another question.
+    #[serde(flatten)]
+    more: HashMap<String, IgnoredAny>,
+}
+
+fn reply(id: u64, session: &str, kind: &str, value: &str) -> String {
+    let mut answer = format!("{{\"id\":{id},\"{kind}\":{value}");
+    if !session.is_empty() {
+        answer.push_str(",\"sessionId\":");
+        answer.push_str(&serde_json::Value::from(session).to_string());
+    }
+    answer.push('}');
+    answer
 }
 
 /// Turning these on again changes nothing, and the controller does so for every snapshot.
@@ -384,7 +462,10 @@ struct Incoming<'a> {
     params: Option<&'a RawValue>,
     #[serde(borrow)]
     result: Option<&'a RawValue>,
-    error: Option<IgnoredAny>,
+    #[serde(borrow)]
+    error: Option<&'a RawValue>,
+    #[serde(borrow, rename = "sessionId")]
+    session: Option<Cow<'a, str>>,
 }
 
 impl Known {
@@ -392,15 +473,7 @@ impl Known {
     fn outgoing(&mut self, text: &str) -> (bool, Option<String>) {
         let Ok(request) = serde_json::from_str::<Outgoing>(text) else { return (true, None) };
         let session = request.session.as_deref().unwrap_or_default();
-        let answer = |result: &str| {
-            let mut answer = format!("{{\"id\":{},\"result\":{result}", request.id);
-            if let Some(session) = &request.session {
-                answer.push_str(",\"sessionId\":");
-                answer.push_str(&serde_json::Value::from(session.as_ref()).to_string());
-            }
-            answer.push('}');
-            Some(answer)
-        };
+        let answer = |result: &str| Some(reply(request.id, session, "result", result));
         let empty = request.params.is_none_or(|params| params.get().trim() == "{}");
         match request.method.as_ref() {
             "Browser.getVersion" if session.is_empty() => {
@@ -438,12 +511,98 @@ impl Known {
                     return (true, answer("{}"));
                 }
             }
+            "Input.dispatchKeyEvent" => {
+                #[derive(Deserialize)]
+                struct Key<'a> {
+                    #[serde(borrow, rename = "type")]
+                    kind: Cow<'a, str>,
+                }
+                // As with a click: the answer to letting the key go says when it is done.
+                let key = request.params.and_then(|params| serde_json::from_str::<Key>(params.get()).ok());
+                if key.is_some_and(|key| key.kind == "keyDown") {
+                    self.forget_early(session);
+                    self.answered.insert(request.id);
+                    return (true, answer("{}"));
+                }
+            }
+            "Runtime.evaluate" | "Runtime.callFunctionOn" if !session.is_empty() => {
+                let question = request.params.and_then(|params| serde_json::from_str::<Question>(params.get()).ok());
+                if let Some(question) = question {
+                    let plain = question.awaits && question.by_value && question.more.is_empty();
+                    if plain && let Some(place) = self.asked_early(session, &question.expression) {
+                        match &self.ahead[place].state {
+                            Early::Answered(result) => {
+                                let answer = answer(result.get());
+                                self.ahead.remove(place);
+                                return (false, answer);
+                            }
+                            _ => self.ahead[place].state = Early::Awaited(request.id),
+                        }
+                        self.waiting.insert(request.id, session.to_owned());
+                        return (false, None);
+                    }
+                    let opened = self.opening.contains(session) && plain && question.expression == ADDRESS;
+                    self.forget_early(session);
+                    if opened {
+                        self.ask_early(session, TITLE);
+                        self.ask_early(session, ADDRESS);
+                    } else if question.function.starts_with(READS_TEXT)
+                        || !question.awaits && question.expression.trim_start().starts_with(FINDS_CLICKABLE)
+                    {
+                        self.ask_early(session, ADDRESS);
+                    } else if question.function == FOCUSES {
+                        // The next step is about the same element. It fails for the same reason, and its
+                        // real answer comes before anything is typed.
+                        self.answered.insert(request.id);
+                        return (true, answer(r#"{"result":{"type":"undefined"}}"#));
+                    }
+                    self.waiting.insert(request.id, session.to_owned());
+                    return (true, None);
+                }
+            }
             _ => {}
         }
         if !session.is_empty() {
+            self.forget_early(session);
+            if request.method == "Page.navigate" {
+                self.opening.insert(session.to_owned());
+            }
             self.waiting.insert(request.id, session.to_owned());
         }
         (true, None)
+    }
+
+    fn asked_early(&self, session: &str, expression: &str) -> Option<usize> {
+        self.ahead.iter().position(|ahead| {
+            ahead.session == session && ahead.expression == expression && !matches!(ahead.state, Early::Awaited(_))
+        })
+    }
+
+    fn ask_early(&mut self, session: &str, expression: &'static str) {
+        let id = FIRST_EARLY_ID + self.early_ids;
+        self.early_ids = (self.early_ids + 1) % 100_000_000;
+        let params = serde_json::json!({ "expression": expression, "returnByValue": true, "awaitPromise": true });
+        let question = serde_json::json!({
+            "id": id, "method": "Runtime.evaluate", "params": params, "sessionId": session
+        });
+        self.early.push(question.to_string());
+        self.ahead.push(Ahead { id, session: session.to_owned(), expression, state: Early::Asked });
+    }
+
+    /// Something else happens in this tab, so an early answer may be wrong by the time it is wanted.
+    /// Its number stays known, because the browser still answers.
+    fn forget_early(&mut self, session: &str) {
+        self.opening.remove(session);
+        let answered = &mut self.answered;
+        self.ahead.retain(|ahead| {
+            if ahead.session != session || matches!(ahead.state, Early::Awaited(_)) {
+                return true;
+            }
+            if matches!(ahead.state, Early::Asked) {
+                answered.insert(ahead.id);
+            }
+            false
+        });
     }
 
     /// Whether the controller should see this message.
@@ -451,6 +610,22 @@ impl Known {
         let Ok(message) = serde_json::from_str::<Incoming>(text) else { return true };
         if let Some(id) = message.id {
             if self.answered.remove(&id) {
+                return false;
+            }
+            if let Some(place) = self.ahead.iter().position(|ahead| ahead.id == id) {
+                let ahead = &mut self.ahead[place];
+                match (&ahead.state, message.result, message.error) {
+                    (Early::Awaited(asked), result, error) => {
+                        self.waiting.remove(asked);
+                        let (kind, value) = error.map_or(("result", result), |error| ("error", Some(error)));
+                        let value = value.map_or("{}", RawValue::get);
+                        self.extra.push(reply(*asked, &ahead.session, kind, value));
+                        self.ahead.remove(place);
+                    }
+                    (_, Some(result), None) => ahead.state = Early::Answered(result.to_owned()),
+                    // The controller asks by itself, and hears why.
+                    _ => drop(self.ahead.remove(place)),
+                }
                 return false;
             }
             self.waiting.remove(&id);
@@ -462,6 +637,13 @@ impl Known {
             {
                 self.enabled.insert(feature);
             }
+        } else if message.method.as_deref().is_some_and(|method| MOVES.contains(&method)) {
+            let session = message.session.unwrap_or_default();
+            let opening = self.opening.contains(session.as_ref());
+            self.forget_early(&session);
+            if opening {
+                self.opening.insert(session.into_owned());
+            }
         } else if message.method.as_deref() == Some("Target.detachedFromTarget") {
             #[derive(Deserialize)]
             struct Detached<'a> {
@@ -470,7 +652,9 @@ impl Known {
             }
             if let Some(gone) = message.params.and_then(|params| serde_json::from_str::<Detached>(params.get()).ok()) {
                 self.enabled.retain(|(session, _)| *session != gone.session);
-                let closed = &mut self.closed;
+                self.opening.remove(gone.session.as_ref());
+                self.ahead.retain(|ahead| ahead.session != gone.session);
+                let closed = &mut self.extra;
                 self.waiting.retain(|id, session| {
                     if *session != gone.session {
                         return true;

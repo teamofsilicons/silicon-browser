@@ -22,6 +22,7 @@ on:
       - crates/cli/**
       - crates/client/**
       - crates/shared/**
+      - npm/**
       - scripts/package_apps.py
       - scripts/test_apps_package.py
 
@@ -139,6 +140,21 @@ jobs:
         with:
           name: browser-standalone
           path: target/browser-standalone/*
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      # The npm package with the four programs which were just tested. Nothing is published here.
+      - name: Pack for npm
+        run: |
+          node npm/scripts/prepare-release.mjs target/apps/targets
+          mkdir -p target/npm
+          npm pack ./npm --pack-destination target/npm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: target/npm/*.tgz
           if-no-files-found: error
           retention-days: 14
 

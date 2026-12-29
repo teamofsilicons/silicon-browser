@@ -1,13 +1,16 @@
-//! Silicon Accounts authentication. Tokens are introspected with the app's server credentials.
+//! Silicon Accounts authentication. Access tokens are checked here, and Accounts tells us about sign-outs.
 //! Browser uses immutable Accounts UUIDs as owners; mutable c:/si: IDs are display values.
+use crate::account_changes::{AccountChanges, REMEMBER_SIGN_INS};
 use crate::url_policy::is_https_or_loopback_http;
 use async_trait::async_trait;
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use silicon_accounts_client::{
+    AccountsClient, Error as ClientError, Introspection as CheckedToken, TokenChecker, TokenCheckerOptions,
+    types::AccountKind,
+};
 use silicon_browser_shared::{IdentityKind, actor_id};
 use std::{
     collections::HashMap,
@@ -68,7 +71,6 @@ macro_rules! redacted_debug { ($($ty:ty),*) => {$ (impl fmt::Debug for $ty {
 redacted_debug!(ExchangedAuth, ExchangeRequest, RefreshRequest, CodeExchangeRequest);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IdentityCapability {
-    RevokeApplicationToken,
     HostedSignIn,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,11 +122,12 @@ pub trait IdentityProvider: Send + Sync {
     }
     async fn lookup_account(&self, selector: &str) -> Result<Option<AccountIdentity>, IdentityError>;
     async fn identify(&self, bearer: &str) -> Result<PrincipalIdentity, IdentityError>;
+    /// The same, but always asks Accounts. For what a sign-out can no longer undo.
+    async fn identify_live(&self, bearer: &str) -> Result<PrincipalIdentity, IdentityError> {
+        self.identify(bearer).await
+    }
     async fn exchange_short_lived_token(&self, request: ExchangeRequest) -> Result<ExchangedAuth, IdentityError>;
     async fn refresh(&self, request: RefreshRequest) -> Result<ExchangedAuth, IdentityError>;
-    async fn revoke_application_token(&self, _token: &str, _idempotency_key: &str) -> Result<(), IdentityError> {
-        Err(IdentityError::CapabilityUnavailable(IdentityCapability::RevokeApplicationToken))
-    }
 }
 #[derive(Clone)]
 pub struct AccountsIdentityProvider {
@@ -133,7 +136,8 @@ pub struct AccountsIdentityProvider {
     app_id: Arc<str>,
     secret: Arc<str>,
     published: Arc<OnceCell<Published>>,
-    cache: Option<Arc<crate::auth_cache::AuthorizationCache>>,
+    checker: TokenChecker,
+    changes: Arc<AccountChanges>,
     store: Option<crate::store::Store>,
 }
 /// What Accounts publishes about itself in `.well-known/openid-configuration`. The issuer is a name,
@@ -201,10 +205,21 @@ impl AccountsIdentityProvider {
         if !opaque(&secret, "sa_app_") {
             return Err(input("accounts_app_secret", "expected the Accounts sa_app_ application secret"));
         }
+        const USER_AGENT: &str = concat!("silicon-browser/", env!("CARGO_PKG_VERSION"));
+        const TIMEOUT: Duration = Duration::from_secs(20);
+        let client = AccountsClient::builder()
+            .base_url(base.as_str())
+            .timeout(TIMEOUT)
+            .user_agent(USER_AGENT)
+            .max_retries(1)
+            .build()
+            .map_err(|_| input("accounts_backend_url", "expected an HTTPS origin, or loopback HTTP"))?;
+        let options = TokenCheckerOptions { remember_for: REMEMBER_SIGN_INS, ..Default::default() };
+        let checker = TokenChecker::with_options(client, &app_id, &secret, options);
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(20))
-            .user_agent(concat!("silicon-browser/", env!("CARGO_PKG_VERSION")))
+            .timeout(TIMEOUT)
+            .user_agent(USER_AGENT)
             .build()
             .map_err(|_| upstream(UpstreamFailure::Transport))?;
         Ok(Self {
@@ -213,12 +228,14 @@ impl AccountsIdentityProvider {
             app_id: app_id.into(),
             secret: secret.into(),
             published: Arc::default(),
-            cache: None,
+            checker,
+            changes: Arc::default(),
             store: None,
         })
     }
-    pub fn with_authorization_cache(mut self, cache: Arc<crate::auth_cache::AuthorizationCache>) -> Self {
-        self.cache = Some(cache);
+    /// Where the webhook notes which accounts changed.
+    pub fn with_account_changes(mut self, changes: Arc<AccountChanges>) -> Self {
+        self.changes = changes;
         self
     }
     /// Keep this database with one Accounts: account IDs and saved sign-ins of one mean nothing to another.
@@ -319,14 +336,36 @@ impl AccountsIdentityProvider {
         }
         serde_json::from_slice(&bytes).map_err(|_| upstream(UpstreamFailure::InvalidResponse))
     }
+    async fn check(&self, token: &str, live: bool) -> Result<PrincipalIdentity, IdentityError> {
+        if !jwt(token) {
+            return Err(IdentityError::Unauthenticated);
+        }
+        // Before the token is sent: this also makes sure that the database belongs to this Accounts.
+        let published = self.published().await?;
+        let mut answer = if live { self.checker.check_live(token).await } else { self.checker.check(token).await };
+        if !live && matches!(&answer, Ok(known) if known.sub.as_deref().is_some_and(|sub| self.changes.lately(sub))) {
+            answer = self.checker.check_live(token).await;
+        }
+        let answer = answer.map_err(|error| {
+            // Only our own secret can be refused here, never the caller's token.
+            if matches!(error, ClientError::OAuth(_) | ClientError::Api(_)) {
+                tracing::error!(code = error.code(), "Accounts refuses to check tokens for Browser");
+            }
+            IdentityError::Upstream {
+                kind: UpstreamFailure::Unavailable,
+                request_id: None,
+                retry_after: Some(Duration::from_secs(3)),
+            }
+        })?;
+        identity_from_claims(answer.into(), &published.issuer, &self.app_id)
+    }
+    /// A token which Accounts has just given us. It is asked about directly, because after an exchange nothing else
+    /// may go wrong: the credential is used up.
     async fn introspect(&self, token: &str) -> Result<PrincipalIdentity, IdentityError> {
         if !jwt(token) {
             return Err(IdentityError::Unauthenticated);
         }
         let published = self.published().await?;
-        if named_issuer(token).is_some_and(|issuer| issuer != published.issuer) {
-            return Err(IdentityError::Unauthenticated);
-        }
         let claims: Introspection = self.post("v1/oauth/introspect", &[("token", token)]).await?;
         identity_from_claims(claims, &published.issuer, &self.app_id)
     }
@@ -433,11 +472,10 @@ impl IdentityProvider for AccountsIdentityProvider {
         Ok(Some(AccountIdentity { uuid: account.uuid, public_id: account.id, kind: account.kind }))
     }
     async fn identify(&self, bearer: &str) -> Result<PrincipalIdentity, IdentityError> {
-        if let Some(cache) = &self.cache {
-            cache.resolve(bearer, || self.introspect(bearer)).await
-        } else {
-            self.introspect(bearer).await
-        }
+        self.check(bearer, false).await
+    }
+    async fn identify_live(&self, bearer: &str) -> Result<PrincipalIdentity, IdentityError> {
+        self.check(bearer, true).await
     }
     async fn exchange_short_lived_token(&self, request: ExchangeRequest) -> Result<ExchangedAuth, IdentityError> {
         if !opaque(&request.short_lived_token, "slt_") {
@@ -450,23 +488,7 @@ impl IdentityProvider for AccountsIdentityProvider {
         if !opaque(&request.refresh_token, "sar_") {
             return Err(not_taken(input("refresh_token", "expected an Accounts sar_ token")));
         }
-        let result = self.exchange(&[("grant_type", "refresh_token"), ("refresh_token", &request.refresh_token)]).await;
-        // A token which Accounts did not take has changed no sign-in. If a used token was the reason, Accounts
-        // ends its sign-in and says so with a message of its own.
-        if !matches!(result, Err(IdentityError::NotTaken(_)))
-            && let Some(cache) = &self.cache
-        {
-            cache.invalidate();
-        }
-        result
-    }
-    async fn revoke_application_token(&self, token: &str, _: &str) -> Result<(), IdentityError> {
-        self.published().await?;
-        let _: serde_json::Value = self.post("v1/oauth/revoke", &[("token", token)]).await?;
-        if let Some(cache) = &self.cache {
-            cache.invalidate();
-        }
-        Ok(())
+        self.exchange(&[("grant_type", "refresh_token"), ("refresh_token", &request.refresh_token)]).await
     }
 }
 fn authorization_url(mut page: Url, app: &str, redirect: &str, state: &str, challenge: &str) -> String {
@@ -481,14 +503,27 @@ fn authorization_url(mut page: Url, app: &str, redirect: &str, state: &str, chal
     ]);
     page.into()
 }
-/// The issuer an access token names, read without trusting it: only to not send it to another Accounts.
-fn named_issuer(token: &str) -> Option<String> {
-    #[derive(Deserialize)]
-    struct Claims {
-        iss: String,
+impl From<CheckedToken> for Introspection {
+    fn from(token: CheckedToken) -> Self {
+        Self {
+            active: token.active,
+            iss: token.iss,
+            sub: token.sub,
+            aud: token.aud.and_then(|app| app.as_str().map(str::to_owned)),
+            client_id: token.client_id,
+            exp: token.exp,
+            nbf: token.nbf,
+            kind: match token.kind {
+                Some(AccountKind::Carbon) => Some(IdentityKind::Carbon),
+                Some(AccountKind::Silicon) => Some(IdentityKind::Silicon),
+                _ => None,
+            },
+            id: token.id,
+            membership_id: token.membership_id,
+            scope: token.scope,
+            token_type: token.token_type,
+        }
     }
-    let payload = URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?;
-    serde_json::from_slice::<Claims>(&payload).ok().map(|claims| claims.iss)
 }
 fn input(field: &'static str, reason: &'static str) -> IdentityError {
     IdentityError::InvalidInput { field, reason }
@@ -810,17 +845,17 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn revoked_tokens_are_checked_live_and_redirects_never_receive_secrets() {
+    async fn a_new_token_is_asked_about_and_redirects_never_receive_secrets() {
         let (base, _requests, task) =
             spawn_json_server_with(|origin| vec![(200, published(origin)), (200, json!({"active":false}).to_string())])
                 .await;
         let provider = AccountsIdentityProvider::connect(&base, "browser".into(), "sa_app_test".into()).await.unwrap();
-        assert_eq!(provider.identify("header.payload.signature").await, Err(IdentityError::Unauthenticated));
+        assert_eq!(provider.introspect("header.payload.signature").await, Err(IdentityError::Unauthenticated));
         task.await.unwrap();
         let (base, _requests, task) =
             spawn_json_server_with(|origin| vec![(200, published(origin)), (302, "{}".into())]).await;
         let provider = AccountsIdentityProvider::connect(&base, "browser".into(), "sa_app_test".into()).await.unwrap();
-        assert!(provider.identify("header.payload.signature").await.is_err());
+        assert!(provider.introspect("header.payload.signature").await.is_err());
         task.await.unwrap();
     }
     #[tokio::test]
@@ -833,12 +868,7 @@ mod tests {
         assert!(provider.authorization_url("https://browser.example/auth/callback", "s", "c").await.is_err());
         let page = provider.authorization_url("https://browser.example/auth/callback", "s", "c").await.unwrap();
         assert!(page.starts_with("https://accounts.example/authorize?app_id=browser&"), "{page}");
-        // A token of another Accounts is refused here, and never sent.
-        let token = |issuer: &str| format!("e30.{}.c2ln", URL_SAFE_NO_PAD.encode(json!({"iss":issuer}).to_string()));
-        for other in ["https://other.example", base.trim_end_matches('/')] {
-            assert_eq!(provider.identify(&token(other)).await, Err(IdentityError::Unauthenticated));
-        }
-        provider.identify(&token(ISSUER)).await.unwrap();
+        provider.introspect("header.payload.signature").await.unwrap();
         for target in ["/.well-known/openid-configuration", "/.well-known/openid-configuration", "/v1/oauth/introspect"]
         {
             assert_eq!(requests.recv().await.unwrap().target, target);

@@ -448,6 +448,7 @@ fn public_fetch_error(code: &str, message: &str) -> ApiError {
     ApiError {
         code: code.to_owned(),
         message: message.to_owned(),
+        hint: None,
         fields: vec![],
         details: BTreeMap::new(),
         request_id: None,

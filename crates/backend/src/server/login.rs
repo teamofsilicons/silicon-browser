@@ -19,7 +19,6 @@ struct Attempt {
 pub(super) struct ExchangeAttemptRequest {
     state: String,
     code: String,
-    // Cached 1.1 callbacks require an org object; v2 callers explicitly select the clean contract.
     #[serde(default)]
     contract_version: Option<u8>,
 }
@@ -178,5 +177,5 @@ pub(super) async fn exchange(
         return Err(ApiFailure::forbidden("hosted sign-in returned a different account kind"));
     }
     let session = auth_session(&state, exchanged).await?;
-    Ok(no_store(legacy_auth_response(session, input.contract_version.is_none())?))
+    Ok(no_store(session))
 }

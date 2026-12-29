@@ -1,6 +1,6 @@
 # Silicon Browser npm package
 
-The `silicon-browser` npm package exposes the managed Silicon Browser CLI as `browser`, version 3.2.0. Silicon Apps is the primary installation and update path:
+The `silicon-browser` npm package exposes the managed Silicon Browser CLI as `browser`, version 4.0.0. Silicon Apps is the primary installation and update path:
 
 ```sh
 silicon-apps install browser
@@ -18,7 +18,8 @@ Carbons sign in on [the product site](https://browser.teamofsilicons.com). The n
 The CLI remembers its Accounts login across invocations. `browser logout` clears
 the saved local login. No organization selection is required.
 
-To prepare an npm release from the native-tested Silicon Apps target artifacts:
+The four programs are not in the repository. The workflow `apps.yml` builds and tests them and keeps the finished
+package as the artifact `npm-package`; publish exactly that file. To make the package from its target artifacts by hand:
 
 ```sh
 node npm/scripts/prepare-release.mjs /path/to/targets

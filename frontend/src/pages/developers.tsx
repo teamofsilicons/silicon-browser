@@ -6,7 +6,7 @@ import styles from '@/site/site.module.css';
 
 export const config = { unstable_runtimeJS: false };
 
-const START = `curl ${API}/api/v1/sessions \\
+const START = `curl ${API}/v1/sessions \\
   -H "Authorization: Bearer $TOKEN" \\
   -H "Content-Type: application/json" \\
   -d '{"incognito": true, "ttl": "15m",
@@ -28,7 +28,7 @@ const browser = await chromium.connectOverCDP(data.cdp_url);
 const page = browser.contexts()[0].pages()[0];
 await page.goto('https://example.com');`;
 
-const RETRY = `POST /api/v1/sessions
+const RETRY = `POST /v1/sessions
 Idempotency-Key: 5f1c0a5e-5a0e-4c7e-9d5c-2f6f1b1c7a10
 
 # The answer got lost? Send it again.

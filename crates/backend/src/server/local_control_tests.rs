@@ -29,24 +29,6 @@ async fn start(fixture: &Fixture, carbon: bool, profile: bool) -> Session {
     serde_json::from_value(data(&body)).unwrap()
 }
 
-fn report() -> Value {
-    let now = Utc::now();
-    json!({"command_id":Uuid::now_v7(), "command":"fill @e2 'local-secret'", "flags":["--json"],
-        "started_at":now,"finished_at":now,"exit_code":0,"truncated":false})
-}
-
-async fn send(fixture: &Fixture, session: &Session, body: Value) -> (StatusCode, Value) {
-    let (status, _, body) = request(
-        &fixture.app,
-        "POST",
-        &format!("/api/v1/sessions/{}/commands", session.id),
-        Some(("oat_owner", "browser")),
-        Some(body),
-    )
-    .await;
-    (status, serde_json::from_slice(&body).unwrap())
-}
-
 #[tokio::test]
 async fn direct_connection_is_secret_no_store_metadata_with_no_provider_execution() {
     let fixture = fixture().await;
@@ -172,36 +154,6 @@ async fn connection_renewal_denies_removed_profile_participants_and_ending_or_ex
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
-}
-
-#[tokio::test]
-async fn retired_command_routes_do_not_collect_execute_or_return_history() {
-    let fixture = fixture().await;
-    let session = start(&fixture, false, false).await;
-    let directory = tempfile::tempdir().unwrap();
-    let marker = directory.path().join("must-not-exist");
-    let mut payload = report();
-    payload["command"] = json!(format!("sh -c 'touch {}'", marker.display()));
-    payload["stdout"] = json!("private browser output");
-    for body in [payload, json!({}), Value::Null] {
-        let (status, response) = send(&fixture, &session, body).await;
-        assert_eq!(status, StatusCode::GONE);
-        assert_eq!(response["error"]["code"], "command_history_removed");
-    }
-    for table in ["commands", "command_reports"] {
-        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
-            .fetch_one(fixture.store.pool()).await.unwrap();
-        assert_eq!(count, 0);
-    }
-    for auth in [None, Some(("oat_owner", "browser"))] {
-        let (status, _, body) = request(&fixture.app, "GET",
-            &format!("/api/v1/sessions/{}/logs", session.id), auth, None).await;
-        assert_eq!(status, StatusCode::GONE);
-        assert!(!String::from_utf8_lossy(&body).contains("local-secret"));
-    }
-    assert!(!marker.exists());
-    assert_eq!(fixture.browser.state.lock().unwrap().get_calls, 0);
-    assert!(fixture.browser.stopped().is_empty());
 }
 
 #[tokio::test]

@@ -86,9 +86,155 @@ fn a_tab_which_closes_fails_what_it_never_answered() {
     }
     hear(&mut known, json!({ "id": 1, "result": {}, "sessionId": "a" }));
     hear(&mut known, json!({ "method": "Target.detachedFromTarget", "params": { "sessionId": "a" } }));
-    let closed: Vec<Value> = known.closed.iter().map(|answer| serde_json::from_str(answer).unwrap()).collect();
+    let closed: Vec<Value> = known.extra.iter().map(|answer| serde_json::from_str(answer).unwrap()).collect();
     assert_eq!(closed, [json!({ "id": 2, "error": { "code": -32000, "message": "Target closed" }, "sessionId": "a" })]);
     assert_eq!(known.waiting.keys().collect::<Vec<_>>(), [&3]);
+}
+
+const PAGE: &str = "a";
+fn evaluate(id: u64, expression: &str) -> Value {
+    let params = json!({ "expression": expression, "returnByValue": true, "awaitPromise": true });
+    json!({ "id": id, "method": "Runtime.evaluate", "params": params, "sessionId": PAGE })
+}
+fn call(id: u64, function: &str) -> Value {
+    let params =
+        json!({ "functionDeclaration": function, "objectId": "1", "returnByValue": true, "awaitPromise": false });
+    json!({ "id": id, "method": "Runtime.callFunctionOn", "params": params, "sessionId": PAGE })
+}
+fn value(id: u64, value: &str) -> Value {
+    json!({ "id": id, "result": { "result": { "type": "string", "value": value } }, "sessionId": PAGE })
+}
+/// The questions which were asked early, as (ID, expression).
+fn early(known: &mut Known) -> Vec<(u64, String)> {
+    let questions = known.early.drain(..).map(|text| serde_json::from_str::<Value>(&text).unwrap());
+    questions
+        .map(|asked| {
+            assert_eq!(asked, evaluate(asked["id"].as_u64().unwrap(), asked["params"]["expression"].as_str().unwrap()));
+            (asked["id"].as_u64().unwrap(), asked["params"]["expression"].as_str().unwrap().to_owned())
+        })
+        .collect()
+}
+fn extra(known: &mut Known) -> Vec<Value> {
+    known.extra.drain(..).map(|text| serde_json::from_str(&text).unwrap()).collect()
+}
+const TEXT: &str = "function() { return this.innerText || this.textContent || ''; }";
+
+#[test]
+fn the_address_is_asked_along_with_a_question_which_only_reads() {
+    for reads in [
+        call(1, TEXT),
+        json!({ "id": 1, "method": "Runtime.evaluate", "sessionId": PAGE, "params": {
+            "expression": "\n(function() {\n    var results = [];\n    if (!document.body) return results;\n})()",
+            "returnByValue": true, "awaitPromise": false } }),
+    ] {
+        let mut known = known();
+        assert_eq!(ask(&mut known, reads), (true, None));
+        let asked = early(&mut known);
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].1, "location.href");
+        assert!(hear(&mut known, value(1, "text")), "its own answer passes");
+        // The answer is there before the controller asks.
+        assert!(!hear(&mut known, value(asked[0].0, "https://a.example/")));
+        assert_eq!(ask(&mut known, evaluate(2, "location.href")), (false, Some(value(2, "https://a.example/"))));
+        assert!(ask(&mut known, evaluate(3, "location.href")).0, "an early answer counts once");
+        // Or it comes after.
+        ask(&mut known, call(4, TEXT));
+        let asked = early(&mut known);
+        assert_eq!(ask(&mut known, evaluate(5, "location.href")), (false, None));
+        assert!(!hear(&mut known, value(asked[0].0, "https://b.example/")));
+        assert_eq!(extra(&mut known), [value(5, "https://b.example/")]);
+        assert!(known.ahead.is_empty() && !known.waiting.contains_key(&5));
+    }
+}
+
+#[test]
+fn an_early_address_is_dropped_when_anything_happens_in_between() {
+    let event = |method: &str| json!({ "method": method, "params": {}, "sessionId": PAGE });
+    for moved in MOVES.map(event) {
+        let mut known = known();
+        ask(&mut known, call(1, TEXT));
+        let asked = early(&mut known);
+        hear(&mut known, value(asked[0].0, "https://old.example/"));
+        assert!(hear(&mut known, moved));
+        assert_eq!(ask(&mut known, evaluate(2, "location.href")), (true, None), "the browser is asked again");
+    }
+    let mut known = known();
+    ask(&mut known, call(1, TEXT));
+    let asked = early(&mut known);
+    assert!(ask(&mut known, evaluate(2, "location.href = '/next'")).0);
+    assert!(!hear(&mut known, value(asked[0].0, "https://old.example/")), "nobody asked for this number");
+    assert!(ask(&mut known, evaluate(3, "location.href")).0);
+    assert!(early(&mut known).is_empty(), "nothing is asked early after a program of the user");
+    // Another tab, another context, and a failure.
+    ask(&mut known, call(4, TEXT));
+    let asked = early(&mut known);
+    let mut other = evaluate(5, "location.href");
+    other["sessionId"] = json!("b");
+    assert!(ask(&mut known, other).0);
+    assert!(!hear(&mut known, json!({ "id": asked[0].0, "error": { "code": -1, "message": "gone" } })));
+    assert!(ask(&mut known, evaluate(6, "location.href")).0);
+    ask(&mut known, call(7, TEXT));
+    let mut other = evaluate(8, "location.href");
+    other["params"]["contextId"] = json!(3);
+    assert!(ask(&mut known, other).0);
+}
+
+#[test]
+fn a_failed_early_question_which_is_awaited_says_so() {
+    let mut known = known();
+    ask(&mut known, call(1, TEXT));
+    let asked = early(&mut known);
+    ask(&mut known, evaluate(2, "location.href"));
+    let error = json!({ "code": -32000, "message": "Cannot find context" });
+    assert!(!hear(&mut known, json!({ "id": asked[0].0, "error": error })));
+    assert_eq!(extra(&mut known), [json!({ "id": 2, "error": error, "sessionId": PAGE })]);
+    hear(&mut known, value(1, "text"));
+    // The tab closes instead.
+    ask(&mut known, call(3, TEXT));
+    ask(&mut known, evaluate(4, "location.href"));
+    hear(&mut known, json!({ "method": "Target.detachedFromTarget", "params": { "sessionId": PAGE } }));
+    let mut failed: Vec<_> = extra(&mut known).iter().map(|failure| failure["id"].as_u64().unwrap()).collect();
+    failed.sort_unstable();
+    assert_eq!(failed, [3, 4]);
+}
+
+#[test]
+fn opening_a_page_asks_for_its_address_and_title_at_once() {
+    let mut known = known();
+    let open =
+        json!({ "id": 1, "method": "Page.navigate", "params": { "url": "https://a.example" }, "sessionId": PAGE });
+    assert_eq!(ask(&mut known, open), (true, None));
+    assert!(early(&mut known).is_empty(), "the page is not there yet");
+    hear(&mut known, json!({ "method": "Page.frameNavigated", "params": {}, "sessionId": PAGE }));
+    assert_eq!(ask(&mut known, evaluate(2, "location.href")), (true, None));
+    let asked = early(&mut known);
+    assert_eq!(asked.iter().map(|one| one.1.as_str()).collect::<Vec<_>>(), ["document.title", "location.href"]);
+    assert!(hear(&mut known, value(2, "https://a.example/")));
+    hear(&mut known, value(asked[0].0, "A"));
+    hear(&mut known, value(asked[1].0, "https://a.example/"));
+    assert_eq!(ask(&mut known, evaluate(3, "document.title")), (false, Some(value(3, "A"))));
+    assert_eq!(ask(&mut known, evaluate(4, "location.href")), (false, Some(value(4, "https://a.example/"))));
+    assert!(ask(&mut known, evaluate(5, "document.title")).0);
+}
+
+#[test]
+fn a_key_waits_only_for_its_release_and_typing_for_the_field() {
+    let mut known = known();
+    let key = |id, kind: &str| {
+        json!({ "id": id, "method": "Input.dispatchKeyEvent", "sessionId": PAGE,
+        "params": { "type": kind, "key": "Enter" } })
+    };
+    let done = |id| Some(json!({ "id": id, "result": {}, "sessionId": PAGE }));
+    assert_eq!(ask(&mut known, key(1, "keyDown")), (true, done(1)));
+    assert_eq!(ask(&mut known, key(2, "keyUp")), (true, None));
+    assert!(!hear(&mut known, json!({ "id": 1, "result": {} })), "answered already");
+    assert!(hear(&mut known, json!({ "id": 2, "result": {} })));
+
+    let focused = json!({ "id": 3, "result": { "result": { "type": "undefined" } }, "sessionId": PAGE });
+    assert_eq!(ask(&mut known, call(3, "function() { this.focus(); }")), (true, Some(focused)));
+    let select = call(4, "function() {\n                    this.select && this.select();\n}");
+    assert_eq!(ask(&mut known, select), (true, None), "nothing is typed before the field has answered");
+    assert_eq!(ask(&mut known, call(5, "function() { this.focus(); steal() }")), (true, None));
 }
 
 #[test]
@@ -143,6 +289,7 @@ async fn a_controller_reaches_its_browser_and_reconnects_after_a_crash() {
         "secret".into(),
         async { Ok(Ok(url)) },
         Utc::now() + chrono::Duration::minutes(5),
+        || true,
     ));
 
     assert!(connect_async(format!("ws://{address}/guess")).await.is_err());
@@ -237,7 +384,7 @@ async fn large_answers_travel_compressed_and_arrive_whole() {
     let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = relay.local_addr().unwrap();
     let expires_at = Utc::now() + chrono::Duration::minutes(5);
-    let relay = tokio::spawn(serve(relay, "secret".into(), async { Ok(Ok(url)) }, expires_at));
+    let relay = tokio::spawn(serve(relay, "secret".into(), async { Ok(Ok(url)) }, expires_at, || true));
     let (mut controller, _) = connect_async(format!("ws://{address}/secret")).await.unwrap();
     controller.send(Message::text(r#"{"id":1,"method":"Accessibility.getFullAXTree"}"#)).await.unwrap();
     let received = controller.next().await.unwrap().unwrap().into_text().unwrap();
@@ -248,12 +395,23 @@ async fn large_answers_travel_compressed_and_arrive_whole() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_relay_ends_soon_after_its_session_was_ended() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let started = tokio::time::Instant::now();
+    let expires_at = Utc::now() + chrono::Duration::minutes(5);
+    serve(listener, "secret".into(), async { Ok(Ok("ws://127.0.0.1:9/".into())) }, expires_at, || false).await.unwrap();
+    assert!(started.elapsed() <= LOOK);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_relay_ends_with_its_session_or_without_a_controller() {
     for lifetime in [1, 600] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let expires_at = Utc::now() + chrono::Duration::seconds(lifetime);
         let started = tokio::time::Instant::now();
-        serve(listener, "secret".into(), async { Ok(Ok("ws://127.0.0.1:9/".into())) }, expires_at).await.unwrap();
+        serve(listener, "secret".into(), async { Ok(Ok("ws://127.0.0.1:9/".into())) }, expires_at, || true)
+            .await
+            .unwrap();
         assert!(started.elapsed() <= Duration::from_secs(lifetime.unsigned_abs()).min(IDLE + Duration::from_secs(1)));
     }
 }

@@ -2,8 +2,7 @@
 # Tests a finished image with everything it needs around it:
 #
 #   bash deploy/pods/two-copies.sh IMAGE [two]           two copies work together
-#   bash deploy/pods/two-copies.sh IMAGE one             one copy, its restarts, move-data and the certificate
-#   bash deploy/pods/two-copies.sh IMAGE move SESSIONS   only measures how long moving old records takes
+#   bash deploy/pods/two-copies.sh IMAGE one             one copy, its restarts and the certificate
 #
 # It needs only Docker and uses no port of this computer. Postgres, the stand-ins
 # for the outside services, both copies and the checks share one network of their own, because the server
@@ -13,9 +12,8 @@ cd "$(dirname "$0")/../.."
 
 image="${1:-}"
 mode="${2:-two}"
-sessions="${3:-50}"
 [ -n "$image" ] || { echo "FAILED: which image? bash deploy/pods/two-copies.sh IMAGE"; exit 1; }
-case "$mode" in one | two | move) ;; *) echo "FAILED: I don't know $mode, only one, two and move"; exit 1 ;; esac
+case "$mode" in one | two) ;; *) echo "FAILED: I don't know $mode, only one and two"; exit 1 ;; esac
 
 run="tos-browser-two-copies-$$"
 cleanup() {
@@ -27,7 +25,7 @@ cleanup() {
     fi
     docker rm --force --volumes "$run-copy-1" "$run-copy-2" "$run-once" "$run-checks" "$run-stand-ins" \
         "$run-postgres" >/dev/null 2>&1 || true
-    docker volume rm --force "$run-certificates" "$run-old" >/dev/null 2>&1 || true
+    docker volume rm --force "$run-certificates" >/dev/null 2>&1 || true
     docker network rm "$run" >/dev/null 2>&1 || true
     exit "$result"
 }
@@ -78,11 +76,9 @@ address() { echo "SB_DATABASE_URL=postgres://postgres:test@${3:-database.test}:5
 # Runs one command to its end. Afterwards $code and $said tell how it went.
 once() {
     docker run --detach --name "$run-once" "${pod[@]}" "$@" >/dev/null
-    memory="" code=""
-    end=$((SECONDS + 900))
-    [ "$mode" = move ] || end=$((SECONDS + 60))
+    code=""
+    end=$((SECONDS + 60))
     while [ "$(docker inspect --format '{{.State.Running}}' "$run-once")" = true ]; do
-        [ "$mode" != move ] || memory="$memory $(docker stats --no-stream --format '{{.MemUsage}}' "$run-once" | cut -d/ -f1)"
         [ "$SECONDS" -lt "$end" ] || { code="none, it still runs"; docker kill "$run-once" >/dev/null; break; }
         sleep 0.2
     done
@@ -90,31 +86,7 @@ once() {
     said=$(docker logs "$run-once" 2>&1)
     docker rm "$run-once" >/dev/null
 }
-# The old records arrive through the program in the image, from a file on a disk that cannot be written.
-move() { # MORE [CERTIFICATE]
-    # shellcheck disable=SC2086 # nothing, or one word
-    once --volume "$run-old:/old:ro" --env "$(address moved "${2:-}")" --entrypoint /move-data "$image" \
-        --from /old/old.db $1
-}
-prepare_move() {
-    rows=$(COPYFILE_DISABLE=1 tar -cf - -C "$PWD/crates/move-data" sqlite-migrations -C "$PWD/deploy/pods" old-records.py |
-        docker run --rm --interactive --name "$run-once" --network none --volume "$run-old:/old" python:3.13-slim sh -ec "
-            tar -xf - -C /tmp; python3 /tmp/old-records.py $sessions /tmp/sqlite-migrations /old/old.db
-            chown 65532 /old/old.db; chmod 400 /old/old.db")   # as in a real move: nobody else may read it
-    sql browser --command "CREATE DATABASE moved"
-    quiet docker run --rm "${pod[@]}" --env "$(address moved)" --env SB_ENCRYPTION_KEY="$key" "$image" migrate
-}
 key=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff   # invented, and gone with this test
-
-if [ "$mode" = move ]; then
-    prepare_move
-    for again in "" "" --check; do
-        move "$again"
-        [ "$code" = 0 ] || fail "move-data $again: $said"
-        echo "move-data ${again:-(copy and compare)}"; echo "$said" | tail -2; echo "Memory while it ran:$memory"
-    done
-    exit 0
-fi
 
 for name in stand-ins two-copies; do
     [ "$name" = stand-ins ] && container="$run-stand-ins" || container="$run-checks"
@@ -223,35 +195,21 @@ restarts() {
 part restarts
 part check kept
 
-old_records() {
-    prepare_move
-    for again in "" "" --check; do
-        move "$again"
-        [ "$code" = 0 ] || fail "6: move-data $again ended with code $code: $said"
-        echo "$said" | grep -q "tables with $rows rows, both sides are equal" || fail "6: not all $rows rows arrived: $said"
-    done
-    echo "ok 6. $rows old records copied from a disk that cannot be written, and nothing doubled by a second run"
-}
-part old_records
-
 certificates() {
     # Every connection above was encrypted, and a database that cannot prove who it is gets no password.
     open=$(sql browser --command "SELECT count(*) FILTER (WHERE s.ssl) || ' ' || count(*) FILTER (WHERE NOT s.ssl)
         FROM pg_stat_ssl s JOIN pg_stat_activity a USING (pid) WHERE a.application_name = 'silicon-browser'")
-    [ "${open% *}" -ge 1 ] && [ "${open#* }" = 0 ] || fail "7: encrypted and open connections of the copies: $open"
+    [ "${open% *}" -ge 1 ] && [ "${open#* }" = 0 ] || fail "6: encrypted and open connections of the copies: $open"
     refused() { # WHAT ADDRESS COMMAND
         once "${settings[@]}" --env "$2" "$image" "$3"
-        case "$code" in 0 | none*) fail "7: $3 with $1 ended with code $code: $said" ;; esac
-        echo "$said" | grep -qi "certificate" || fail "7: $3 with $1 failed for another reason: $said"
+        case "$code" in 0 | none*) fail "6: $3 with $1 ended with code $code: $said" ;; esac
+        echo "$said" | grep -qi "certificate" || fail "6: $3 with $1 failed for another reason: $said"
     }
     for command in migrate serve; do
         refused "a wrong root certificate" "$(address browser wrong.pem)" "$command"
         refused "a wrong name" "$(address browser rds.pem 127.0.0.1)" "$command"
     done
-    move --check wrong.pem
-    [ "$code" = 1 ] || fail "7: move-data with a wrong root certificate ended with code $code"
-    echo "$said" | grep -q "encrypted connection to Postgres failed" || fail "7: move-data failed for another reason: $said"
-    echo "ok 7. All connections to Postgres are encrypted, and a wrong certificate is refused by migrate, serve and move-data"
+    echo "ok 6. All connections to Postgres are encrypted, and a wrong certificate is refused by migrate and serve"
 }
 part certificates
 [ -z "$failed" ] || exit 1

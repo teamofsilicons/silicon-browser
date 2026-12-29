@@ -3,17 +3,18 @@
 //! Every scoped operation validates an Accounts bearer. Provider credentials stay private; an authorized client
 //! receives its sensitive CDP capability and controls the remote browser directly.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::Hash;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 #[cfg(test)]
 use axum::body::Body;
-use axum::extract::rejection::{JsonRejection, QueryRejection};
-use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -31,6 +32,7 @@ use silicon_browser_shared::{
 };
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
+use tower::util::MapRequest;
 use url::Url;
 use uuid::Uuid;
 
@@ -56,6 +58,7 @@ use crate::store::{
 use crate::url_policy::{has_forbidden_host, is_https_or_loopback_http};
 
 mod cut_off_starts;
+pub(crate) mod hints;
 mod login;
 mod long_fetch;
 mod recording_storage;
@@ -88,6 +91,49 @@ const RECORDING_RECONCILIATION_MAX_BACKOFF: Duration = Duration::from_secs(300);
 const LANGUAGE_READY_LIMIT: Duration = Duration::from_secs(3);
 
 const READY_LIMIT: Duration = Duration::from_secs(2);
+/// How long a caller's account isn't looked up in our own database again.
+const KNOWN_FOR: Duration = Duration::from_secs(5 * 60);
+/// Browser Use is asked what a running browser has cost at most this often, however many people watch it.
+const SAMPLE_EVERY: Duration = Duration::from_secs(60);
+
+/// The account, its ID, and when the token ends.
+type CheckedSignIn = (String, Option<String>, i64);
+
+/// What this copy learned a moment ago.
+struct Recent<K, V> {
+    lasts: Duration,
+    entries: Mutex<HashMap<K, (V, Instant)>>,
+}
+
+impl<K: Eq + Hash, V: Clone> Recent<K, V> {
+    /// Then the old ones go, and all of them if that isn't enough.
+    const MOST: usize = 4096;
+
+    fn new(lasts: Duration) -> Self {
+        Self { lasts, entries: Mutex::default() }
+    }
+
+    fn get(&self, key: &K) -> Option<V> {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.get(key).filter(|(_, at)| at.elapsed() < self.lasts).map(|(value, _)| value.clone())
+    }
+
+    /// False when it was there already.
+    fn insert(&self, key: K, value: V) -> bool {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        if entries.get(&key).is_some_and(|(_, at)| at.elapsed() < self.lasts) {
+            return false;
+        }
+        if entries.len() >= Self::MOST {
+            entries.retain(|_, (_, at)| at.elapsed() < self.lasts);
+            if entries.len() >= Self::MOST {
+                entries.clear();
+            }
+        }
+        entries.insert(key, (value, Instant::now()));
+        true
+    }
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -101,6 +147,10 @@ pub struct AppState {
     backend_url: Arc<str>,
     proxy_locations: Arc<Vec<ProxyLocation>>,
     usage_limits: usage_limits::UsageLimitsCache,
+    /// Who is behind a checked sign-in.
+    known: Arc<Recent<CheckedSignIn, Identity>>,
+    /// Sessions whose costs were asked for a moment ago.
+    sampled: Arc<Recent<String, ()>>,
     /// How long a fetch stays silent.
     fetch_patience: Duration,
     language: Option<LanguageKeepers>,
@@ -144,6 +194,8 @@ impl AppState {
             backend_url: Arc::from(BROWSER_BACKEND_URL),
             proxy_locations: Arc::new(default_proxy_locations()),
             usage_limits: usage_limits::UsageLimitsCache::default(),
+            known: Arc::new(Recent::new(KNOWN_FOR)),
+            sampled: Arc::new(Recent::new(SAMPLE_EVERY)),
             fetch_patience: long_fetch::PATIENCE,
             language: None,
             language_wanted: Arc::default(),
@@ -263,7 +315,7 @@ impl AppState {
                     keepers.drop_keeper(session_id);
                 }
             }
-            copies::Message::AccountsChanged => {}
+            copies::Message::AccountsChanged(_) => {}
         }
     }
 
@@ -711,7 +763,7 @@ impl AppState {
 /// Native API middleware. `SILICON_BROWSER_URL` is the separately hosted frontend origin.
 pub fn production_router(state: AppState) -> Router {
     let origin = HeaderValue::from_str(&state.public_origin).expect("AppState validates an HTTP origin");
-    api_middleware(router(state), origin)
+    in_front(api_middleware(routes(state), origin))
 }
 
 fn api_middleware(router: Router, origin: HeaderValue) -> Router {
@@ -725,13 +777,7 @@ fn api_middleware(router: Router, origin: HeaderValue) -> Router {
                     caller == origin || !request.uri.path().starts_with(WEBSITE_SIGN_IN)
                 }))
                 .allow_methods([Method::GET, Method::POST, Method::PATCH])
-                .allow_headers([
-                    AUTHORIZATION,
-                    CONTENT_TYPE,
-                    // Compatibility for cached 1.1 frontends; ignored by authentication.
-                    HeaderName::from_static("x-org-id"),
-                    HeaderName::from_static("idempotency-key"),
-                ])
+                .allow_headers([AUTHORIZATION, CONTENT_TYPE, HeaderName::from_static("idempotency-key")])
                 .expose_headers([
                     HeaderName::from_static("x-sb-auth-rejected"),
                     HeaderName::from_static("x-request-id"),
@@ -743,41 +789,66 @@ fn api_middleware(router: Router, origin: HeaderValue) -> Router {
         .layer(tower_http::sensitive_headers::SetSensitiveRequestHeadersLayer::new([AUTHORIZATION]))
 }
 
-const WEBSITE_SIGN_IN: &str = "/api/v1/auth/attempts";
+const WEBSITE_SIGN_IN: &str = "/v1/auth/attempts";
 
 pub fn router(state: AppState) -> Router {
+    in_front(routes(state))
+}
+
+/// The one place which knows the old address: programs before 4.0 and interfaces call `/api/v1`, everything here is
+/// called `/v1`. It has to see a request before the router chooses a route.
+fn in_front(router: Router) -> Router {
+    Router::new().fallback_service(MapRequest::new(router, |mut request: Request| {
+        let old = request.uri().path_and_query().and_then(|path| path.as_str().strip_prefix("/api/v1/"));
+        if let Some(rest) = old {
+            let mut parts = request.uri().clone().into_parts();
+            // A part of a valid path after a slash is one too.
+            parts.path_and_query = format!("/v1/{rest}").parse().ok();
+            if let Ok(uri) = Uri::from_parts(parts) {
+                *request.uri_mut() = uri;
+                request.extensions_mut().insert(OldAddress);
+            }
+        }
+        request
+    }))
+}
+
+/// The request came to `/api/v1`.
+#[derive(Clone, Copy)]
+struct OldAddress;
+
+fn routes(state: AppState) -> Router {
     Router::new()
+        .route("/health", get(health))
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
-        .route("/api/v1/openapi.json", get(openapi))
-        .route("/api/v1/accounts", get(accounts))
-        .route("/api/v1/auth/attempts", post(login::begin))
-        .route("/api/v1/auth/attempts/{attempt_id}/exchange", post(login::exchange))
-        .route("/api/v1/auth/exchange", post(exchange_auth))
-        .route("/api/v1/auth/refresh", post(refresh_auth))
-        .route("/api/v1/me", get(me))
-        .route("/api/v1/services", get(services))
-        .route("/api/v1/proxy-locations", get(proxy_locations))
-        .route("/api/v1/profiles", get(list_profiles).post(create_profile))
-        .route("/api/v1/profiles/{profile_id}", get(get_profile).patch(update_profile))
-        .route("/api/v1/profiles/{profile_id}/end", post(end_profile))
-        .route("/api/v1/sessions", get(list_sessions).post(create_session))
-        .route("/api/v1/sessions/{session_id}", get(get_session))
-        .route("/api/v1/sessions/{session_id}/end", post(end_session))
-        .route("/api/v1/sessions/{session_id}/live", post(live_session))
-        .route("/api/v1/sessions/{session_id}/live/redeem", post(redeem_live_session))
-        .route("/api/v1/sessions/{session_id}/logs", get(retired_command_history))
-        .route("/api/v1/sessions/{session_id}/commands", post(retired_command_history))
-        .route("/api/v1/sessions/{session_id}/connection", get(session_connection))
-        .route("/api/v1/recordings", get(list_recordings))
-        .route("/api/v1/recordings/{session_id}", get(get_recording))
-        .route("/api/v1/recordings/{session_id}/request", post(recording_storage::request_recording))
-        .route("/api/v1/recordings/{session_id}/trash", post(trash_recording))
-        .route("/api/v1/usage/limits", get(usage_limits::get_usage_limits))
-        .route("/api/v1/usage", get(list_usage))
-        .route("/api/v1/usage/{session_id}", get(get_usage))
-        .route("/api/v1/search", post(search))
-        .route("/api/v1/fetch", post(long_fetch::fetch))
+        .route("/v1/openapi.json", get(openapi))
+        .route("/v1/accounts", get(accounts))
+        .route("/v1/auth/attempts", post(login::begin))
+        .route("/v1/auth/attempts/{attempt_id}/exchange", post(login::exchange))
+        .route("/v1/auth/exchange", post(exchange_auth))
+        .route("/v1/auth/refresh", post(refresh_auth))
+        .route("/v1/me", get(me))
+        .route("/v1/services", get(services))
+        .route("/v1/proxy-locations", get(proxy_locations))
+        .route("/v1/profiles", get(list_profiles).post(create_profile))
+        .route("/v1/profiles/{profile_id}", get(get_profile).patch(update_profile))
+        .route("/v1/profiles/{profile_id}/end", post(end_profile))
+        .route("/v1/sessions", get(list_sessions).post(create_session))
+        .route("/v1/sessions/{session_id}", get(get_session))
+        .route("/v1/sessions/{session_id}/end", post(end_session))
+        .route("/v1/sessions/{session_id}/live", post(live_session))
+        .route("/v1/sessions/{session_id}/live/redeem", post(redeem_live_session))
+        .route("/v1/sessions/{session_id}/connection", get(session_connection))
+        .route("/v1/recordings", get(list_recordings))
+        .route("/v1/recordings/{session_id}", get(get_recording))
+        .route("/v1/recordings/{session_id}/request", post(recording_storage::request_recording))
+        .route("/v1/recordings/{session_id}/trash", post(trash_recording))
+        .route("/v1/usage/limits", get(usage_limits::get_usage_limits))
+        .route("/v1/usage", get(list_usage))
+        .route("/v1/usage/{session_id}", get(get_usage))
+        .route("/v1/search", post(search))
+        .route("/v1/fetch", post(long_fetch::fetch))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY))
@@ -796,17 +867,47 @@ impl FromRequestParts<AppState> for Scope {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
         let bearer = bearer(&parts.headers).map_err(ApiFailure::before_handler)?;
-        authenticate_scope(state, &bearer).await.map_err(ApiFailure::before_handler)
+        let principal = state.identity.identify(&bearer).await;
+        authenticated(state, principal).await.map_err(ApiFailure::before_handler)
     }
 }
 
-async fn authenticate_scope(state: &AppState, bearer: &str) -> Result<Scope, ApiFailure> {
-    let principal = state.identity.identify(bearer).await.map_err(ApiFailure::from)?;
-    let identity = resolve_identity(state, &principal).await?;
+/// The same for what a sign-out can no longer undo: it starts a browser, ends a profile, or gives out an address
+/// which works without a sign-in. Accounts is asked every time.
+struct LiveScope(Scope);
+
+impl FromRequestParts<AppState> for LiveScope {
+    type Rejection = ApiFailure;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
+        let bearer = bearer(&parts.headers).map_err(ApiFailure::before_handler)?;
+        let principal = state.identity.identify_live(&bearer).await;
+        authenticated(state, principal).await.map(Self).map_err(ApiFailure::before_handler)
+    }
+}
+
+async fn authenticated(
+    state: &AppState,
+    principal: Result<PrincipalIdentity, IdentityError>,
+) -> Result<Scope, ApiFailure> {
+    let principal = principal.map_err(ApiFailure::from)?;
+    let key = (principal.principal_id.clone(), principal.public_id.clone(), principal.expires_at.timestamp());
+    let identity = match state.known.get(&key) {
+        Some(identity) => identity,
+        None => {
+            let (identity, settled) = look_up_identity(state, &principal).await?;
+            if settled {
+                state.known.insert(key, identity.clone());
+            }
+            identity
+        }
+    };
     Ok(Scope { org_id: WORKSPACE.to_owned(), identity, principal })
 }
 
-async fn resolve_identity(state: &AppState, principal: &PrincipalIdentity) -> Result<Identity, ApiFailure> {
+/// Also says whether everything about this account is settled. If not, look again next time.
+async fn look_up_identity(state: &AppState, principal: &PrincipalIdentity) -> Result<(Identity, bool), ApiFailure> {
+    let mut settled = true;
     if state.store.account_subject_retired(&principal.principal_id).await? {
         return Err(ApiFailure::unauthenticated());
     }
@@ -831,22 +932,26 @@ async fn resolve_identity(state: &AppState, principal: &PrincipalIdentity) -> Re
                     public_id = Some(account.public_id);
                 }
                 // An Accounts outage must not activate pending grants or block existing UUID grants.
-                _ => tracing::warn!("pending profile access deferred until Accounts confirms the current ID"),
+                _ => {
+                    settled = false;
+                    tracing::warn!("pending profile access deferred until Accounts confirms the current ID");
+                }
             }
         }
     }
     // Display handles never become owners or ACL aliases.
-    Ok(Identity {
+    let identity = Identity {
         id: principal.principal_id.clone(),
         name: public_id.unwrap_or_else(|| principal.principal_id.clone()),
         kind: principal.kind,
         tags: Vec::new(),
         verified_aliases: Vec::new(),
-    })
+    };
+    Ok((identity, settled))
 }
 
-async fn health() -> impl IntoResponse {
-    success(Health { status: "ok" })
+async fn health() -> &'static str {
+    "ok"
 }
 
 /// Whether to send requests here: not before the database answers, and not once this copy is going away.
@@ -867,15 +972,17 @@ async fn accounts(State(state): State<AppState>) -> impl IntoResponse {
     success(AccountsInfo { app_id: state.identity.app_id().to_owned() })
 }
 
-// Route-local adapters keep already installed 1.1 clients usable during upgrade.
-// New shared contracts never expose a workspace selector or organization.
+/// Every sign-in names the contract it speaks. There is only one, so an unknown number is refused before the token is used.
+fn contract_version(version: Option<u8>) -> Result<(), ApiFailure> {
+    if version.is_some_and(|version| version != 2) {
+        return Err(ApiFailure::field("contract_version", "expected contract version 2"));
+    }
+    Ok(())
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExchangeInput {
-    #[serde(alias = "token")]
     short_lived_token: String,
-    #[serde(default, rename = "org_id")]
-    legacy_partition: Option<String>,
     #[serde(default)]
     contract_version: Option<u8>,
 }
@@ -883,37 +990,15 @@ struct ExchangeInput {
 #[serde(deny_unknown_fields)]
 struct RefreshInput {
     refresh_token: String,
-    #[serde(default, rename = "org_id")]
-    legacy_partition: Option<String>,
     #[serde(default)]
     contract_version: Option<u8>,
-}
-fn legacy_auth_response(session: AuthSession, legacy: bool) -> Result<serde_json::Value, ApiFailure> {
-    let mut value = serde_json::to_value(session)
-        .map_err(|_| ApiFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "could not encode sign-in"))?;
-    if legacy {
-        value
-            .as_object_mut()
-            .expect("AuthSession serializes as an object")
-            .insert("org".into(), serde_json::json!({"id":WORKSPACE,"name":"Browser"}));
-    }
-    Ok(value)
-}
-fn legacy_partition(value: Option<&str>, contract_version: Option<u8>) -> Result<bool, ApiFailure> {
-    if contract_version.is_some_and(|version| version != 2) {
-        return Err(ApiFailure::field("contract_version", "expected contract version 2"));
-    }
-    if value.is_some_and(|partition| partition != WORKSPACE) {
-        return Err(ApiFailure::forbidden("this sign-in is for Browser"));
-    }
-    Ok(contract_version.is_none())
 }
 async fn exchange_auth(
     State(state): State<AppState>,
     payload: Result<Json<ExchangeInput>, JsonRejection>,
 ) -> Result<Response, ApiFailure> {
     let input = json_payload(payload)?;
-    let legacy = legacy_partition(input.legacy_partition.as_deref(), input.contract_version)?;
+    contract_version(input.contract_version)?;
     let request = AuthExchangeRequest { short_lived_token: input.short_lived_token };
     request.validate().map_err(ApiFailure::validation)?;
     let identity = state.identity.clone();
@@ -923,7 +1008,7 @@ async fn exchange_auth(
     })
     .await?;
     let session = auth_session(&state, exchanged).await?;
-    let mut response = success(legacy_auth_response(session, legacy)?).into_response();
+    let mut response = success(session).into_response();
     response.headers_mut().insert("cache-control", HeaderValue::from_static("no-store"));
     Ok(response)
 }
@@ -932,7 +1017,7 @@ async fn refresh_auth(
     payload: Result<Json<RefreshInput>, JsonRejection>,
 ) -> Result<Response, ApiFailure> {
     let input = json_payload(payload)?;
-    let legacy = legacy_partition(input.legacy_partition.as_deref(), input.contract_version)?;
+    contract_version(input.contract_version)?;
     let request = AuthRefreshRequest { refresh_token: input.refresh_token };
     request.validate().map_err(ApiFailure::validation)?;
     let identity = state.identity.clone();
@@ -942,13 +1027,13 @@ async fn refresh_auth(
     })
     .await?;
     let session = auth_session(&state, exchanged).await?;
-    let mut response = success(legacy_auth_response(session, legacy)?).into_response();
+    let mut response = success(session).into_response();
     response.headers_mut().insert("cache-control", HeaderValue::from_static("no-store"));
     Ok(response)
 }
 
 async fn auth_session(state: &AppState, exchanged: ExchangedAuth) -> Result<AuthSession, ApiFailure> {
-    let identity = resolve_identity(state, &exchanged.identity).await?;
+    let (identity, _) = look_up_identity(state, &exchanged.identity).await?;
     Ok(AuthSession {
         access_token: exchanged.access_token,
         refresh_token: exchanged.refresh_token,
@@ -973,9 +1058,8 @@ async fn proxy_locations(State(state): State<AppState>, _scope: Scope) -> impl I
 async fn list_profiles(
     State(state): State<AppState>,
     scope: Scope,
-    query: Result<Query<ListQuery>, QueryRejection>,
+    query: ListQuery,
 ) -> Result<impl IntoResponse, ApiFailure> {
-    let query = query_payload(query)?;
     reject_profile_filter(query.filter.as_deref())?;
     Ok(list(state.store.profiles_page(&scope.org_id, &scope.identity, &query.page()?).await.map_err(ApiFailure::from)?))
 }
@@ -1181,7 +1265,7 @@ async fn update_profile(
 
 async fn end_profile(
     State(state): State<AppState>,
-    scope: Scope,
+    LiveScope(scope): LiveScope,
     Path(profile_id): Path<String>,
     payload: Result<Json<ProfileEnd>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiFailure> {
@@ -1199,9 +1283,8 @@ async fn end_profile(
 async fn list_sessions(
     State(state): State<AppState>,
     scope: Scope,
-    query: Result<Query<ListQuery>, QueryRejection>,
+    query: ListQuery,
 ) -> Result<impl IntoResponse, ApiFailure> {
-    let query = query_payload(query)?;
     let mut filter = parse_session_filter(query.filter.as_deref())?;
     if let Some(filter) = &mut filter {
         for predicate in &mut filter.predicates {
@@ -1236,7 +1319,7 @@ async fn get_session(
 
 async fn create_session(
     State(state): State<AppState>,
-    scope: Scope,
+    LiveScope(scope): LiveScope,
     headers: HeaderMap,
     payload: Result<Json<SessionCreate>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiFailure> {
@@ -1429,7 +1512,7 @@ async fn end_claimed_session(
 
 async fn live_session(
     State(state): State<AppState>,
-    scope: Scope,
+    LiveScope(scope): LiveScope,
     Path(session_id): Path<String>,
 ) -> Result<impl IntoResponse, ApiFailure> {
     let session = state.store.session(&scope.org_id, &scope.identity, &session_id).await.map_err(ApiFailure::from)?;
@@ -1464,7 +1547,7 @@ async fn live_session(
 
 async fn redeem_live_session(
     State(state): State<AppState>,
-    scope: Scope,
+    LiveScope(scope): LiveScope,
     Path(session_id): Path<String>,
     payload: Result<Json<LiveRedeemRequest>, JsonRejection>,
 ) -> Result<Response, ApiFailure> {
@@ -1507,7 +1590,7 @@ async fn redeem_live_session(
 
 async fn session_connection(
     State(state): State<AppState>,
-    scope: Scope,
+    LiveScope(scope): LiveScope,
     Path(session_id): Path<String>,
 ) -> Result<Response, ApiFailure> {
     if state.practice
@@ -1530,23 +1613,11 @@ async fn session_connection(
     Ok(response)
 }
 
-// No body extractor: legacy command payloads are never read, parsed, or retained.
-async fn retired_command_history() -> impl IntoResponse {
-    (
-        StatusCode::GONE,
-        Json(ApiErrorEnvelope::new(
-            "command_history_removed",
-            "Command reporting and history have been removed. Update silicon-browser.",
-        )),
-    )
-}
-
 async fn list_recordings(
     State(state): State<AppState>,
     scope: Scope,
-    query: Result<Query<ListQuery>, QueryRejection>,
+    query: ListQuery,
 ) -> Result<impl IntoResponse, ApiFailure> {
-    let query = query_payload(query)?;
     let mut filter = parse_recording_filter(query.filter.as_deref())?;
     if let Some(filter) = &mut filter {
         for predicate in &mut filter.predicates {
@@ -1605,9 +1676,8 @@ async fn get_usage(
 async fn list_usage(
     State(state): State<AppState>,
     scope: Scope,
-    query: Result<Query<ListQuery>, QueryRejection>,
+    query: ListQuery,
 ) -> Result<impl IntoResponse, ApiFailure> {
-    let query = query_payload(query)?;
     let mut filter = parse_usage_filter(query.filter.as_deref())?;
     if let Some(filter) = &mut filter {
         for predicate in &mut filter.predicates {
@@ -1639,17 +1709,27 @@ async fn search(
     Ok(success(result))
 }
 
-#[derive(Serialize)]
-struct Health {
-    status: &'static str,
-}
-
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ListQuery {
     filter: Option<String>,
     limit: Option<usize>,
     cursor: Option<String>,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for ListQuery {
+    type Rejection = ApiFailure;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let Query(mut query) = Query::<Self>::from_request_parts(parts, state)
+            .await
+            .map_err(|_| ApiFailure::bad_request("invalid_query", "query string is invalid"))?;
+        // Programs before 4.0 take what they get for the whole list.
+        if parts.extensions.get::<OldAddress>().is_none() {
+            query.limit = query.limit.or(Some(USUAL_PAGE));
+        }
+        Ok(query)
+    }
 }
 
 impl ListQuery {
@@ -1667,7 +1747,9 @@ impl ListQuery {
     }
 }
 
-/// The largest page a caller may ask for. Without a limit, a list is complete.
+/// Entries on a page when nobody says how many.
+const USUAL_PAGE: usize = 50;
+/// The largest page a caller may ask for. Without a limit, a list under the old address is complete.
 const MAX_PAGE: usize = 200;
 
 /// Cursors are opaque to callers, and encoded so that nobody builds one by hand.
@@ -1724,10 +1806,6 @@ fn success<T: Serialize>(data: T) -> Json<Envelope<T>> {
 
 fn json_payload<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, ApiFailure> {
     payload.map(|Json(value)| value).map_err(|error| ApiFailure::bad_request("invalid_json", error.body_text()))
-}
-
-fn query_payload<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiFailure> {
-    query.map(|Query(value)| value).map_err(|_| ApiFailure::bad_request("invalid_query", "query string is invalid"))
 }
 
 fn bearer(headers: &HeaderMap) -> Result<String, ApiFailure> {
@@ -2089,7 +2167,7 @@ fn provider_browser_is_terminal(session: &ProviderBrowserSession) -> bool {
 /// provider-availability dependency. Final stop/reaper sampling remains the
 /// authoritative lifecycle boundary.
 async fn refresh_active_usage(state: &AppState, scope: &Scope, session: &Session) -> bool {
-    if state.practice || session.status != SessionStatus::Active {
+    if state.practice || session.status != SessionStatus::Active || !state.sampled.insert(session.id.clone(), ()) {
         return false;
     }
     let sampled = async {
@@ -2300,6 +2378,7 @@ impl ApiFailure {
 
     fn into_api_error(self) -> ApiError {
         ApiError {
+            hint: Some(hints::hint(&self.code).to_owned()),
             code: self.code,
             message: self.message.into(),
             fields: self.fields,
@@ -2608,6 +2687,9 @@ mod tests {
     }
     mod visibility {
         include!("server/visibility_tests.rs");
+    }
+    mod addresses {
+        include!("server/addresses_tests.rs");
     }
     mod copies_contract {
         include!("server/copies_tests.rs");
@@ -3047,8 +3129,8 @@ mod tests {
         body: Option<Value>,
     ) -> (StatusCode, HeaderMap, Vec<u8>) {
         let mut builder = Request::builder().method(method).uri(uri);
-        if let Some((bearer, org)) = auth {
-            builder = builder.header(AUTHORIZATION, format!("Bearer {bearer}")).header("x-org-id", org);
+        if let Some((bearer, _)) = auth {
+            builder = builder.header(AUTHORIZATION, format!("Bearer {bearer}"));
         }
         if body.is_some() {
             builder = builder.header(CONTENT_TYPE, "application/json");
@@ -3106,7 +3188,6 @@ mod tests {
                     .uri("/api/v1/me")
                     .header("origin", "https://browser.example")
                     .header(AUTHORIZATION, "Bearer oat_expired")
-                    .header("x-org-id", "browser")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -3132,7 +3213,7 @@ mod tests {
                         .uri("/api/v1/profiles")
                         .header("origin", "https://browser.example")
                         .header("access-control-request-method", method)
-                        .header("access-control-request-headers", "authorization,content-type,x-org-id")
+                        .header("access-control-request-headers", "authorization,content-type")
                         .body(Body::empty())
                         .unwrap(),
                 )
@@ -3143,7 +3224,7 @@ mod tests {
             let methods = response.headers()["access-control-allow-methods"].to_str().unwrap();
             assert!(methods.split(',').any(|value| value.trim() == method));
             let headers = response.headers()["access-control-allow-headers"].to_str().unwrap();
-            for name in ["authorization", "content-type", "x-org-id"] {
+            for name in ["authorization", "content-type"] {
                 assert!(headers.split(',').any(|value| value.trim() == name));
             }
             assert!(!headers.contains('*'));
@@ -3338,7 +3419,6 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(headers["cache-control"], "no-store");
         assert_eq!(data(&body)["identity"]["id"], "8HV");
-        assert_eq!(data(&body)["org"], json!({"id":"browser","name":"Browser"}));
         assert_eq!(request(&fixture.app, "POST", &path, None, Some(payload)).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(
             request(&fixture.app, "POST", "/api/v1/auth/attempts", None, Some(json!({"identity_kind":"silicon"})))
@@ -3370,7 +3450,7 @@ mod tests {
             "sar_uncertain",
             IdentityError::Upstream { kind: UpstreamFailure::Transport, request_id: None, retry_after: None },
         );
-        let refresh = json!({"refresh_token":"sar_uncertain","org_id":"browser"});
+        let refresh = json!({"refresh_token":"sar_uncertain"});
         assert_eq!(
             request(&fixture.app, "POST", "/api/v1/auth/refresh", None, Some(refresh.clone())).await.0,
             StatusCode::SERVICE_UNAVAILABLE
@@ -3404,65 +3484,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn auth_contract_is_org_free_with_narrow_legacy_exchange_and_refresh_adapters() {
+    async fn sign_in_has_one_contract_and_a_wrong_one_uses_up_no_token() {
         let fixture = fixture().await;
-        for variant in 0..3 {
-            let legacy = variant != 2;
-            for refresh in [false, true] {
-                let token = format!("{}contract_{variant}", if refresh { "sar_" } else { "slt_" });
-                let exchanged = ExchangedAuth {
-                    access_token: "header.payload.signature".into(),
-                    refresh_token: "sar_rotated".into(),
-                    identity: principal("0080c488-a9e9-4c22-aa91-1c7a639f1d7b", IdentityKind::Silicon, false),
-                    scope: "profile".into(),
-                };
-                if refresh {
-                    fixture.identity.allow_refresh(&token, exchanged);
-                } else {
-                    fixture.identity.allow_exchange(&token, exchanged);
-                }
-                let (path, field) = if refresh {
-                    ("/api/v1/auth/refresh", "refresh_token")
-                } else {
-                    ("/api/v1/auth/exchange", "short_lived_token")
-                };
-                let mut payload = json!({field:token});
-                if variant == 1 {
-                    payload["org_id"] = json!("browser");
-                }
-                if variant == 2 {
-                    payload["contract_version"] = json!(2);
-                }
-                let (status, headers, body) = request(&fixture.app, "POST", path, None, Some(payload)).await;
-                assert_eq!(status, StatusCode::OK);
-                assert_eq!(headers["cache-control"], "no-store");
-                assert_eq!(data(&body).get("org").is_some(), legacy);
-                assert!(data(&body).get("org_id").is_none());
-            }
-        }
-        let payload = json!({"short_lived_token":"slt_wrong_partition","org_id":"other"});
-        assert_eq!(
-            request(&fixture.app, "POST", "/api/v1/auth/exchange", None, Some(payload)).await.0,
-            StatusCode::FORBIDDEN
-        );
-        let claimed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts_token_operations")
-            .fetch_one(fixture.store.pool())
-            .await
-            .unwrap();
-        assert_eq!(claimed, 6, "invalid legacy input must not consume credentials");
-        for (path, body) in [
-            ("/api/v1/auth/exchange", json!({"short_lived_token":"slt_invalid_version","contract_version":1})),
-            ("/api/v1/auth/refresh", json!({"refresh_token":"sar_invalid_version","contract_version":3})),
+        for (path, field, token) in [
+            ("/api/v1/auth/exchange", "short_lived_token", "slt_contract"),
+            ("/api/v1/auth/refresh", "refresh_token", "sar_contract"),
         ] {
-            assert_eq!(request(&fixture.app, "POST", path, None, Some(body)).await.0, StatusCode::BAD_REQUEST);
+            let exchanged = ExchangedAuth {
+                access_token: "header.payload.signature".into(),
+                refresh_token: "sar_rotated".into(),
+                identity: principal("0080c488-a9e9-4c22-aa91-1c7a639f1d7b", IdentityKind::Silicon, false),
+                scope: "profile".into(),
+            };
+            if field == "refresh_token" {
+                fixture.identity.allow_refresh(token, exchanged);
+            } else {
+                fixture.identity.allow_exchange(token, exchanged);
+            }
+            for wrong in [
+                json!({field: token, "contract_version": 1}),
+                json!({field: token, "contract_version": 3}),
+                json!({field: token, "contract_version": 2, "org_id": "browser"}),
+                json!({"token": token}),
+            ] {
+                assert_eq!(request(&fixture.app, "POST", path, None, Some(wrong)).await.0, StatusCode::BAD_REQUEST);
+            }
+            let claimed: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM accounts_token_operations WHERE operation = $1")
+                    .bind(path.rsplit('/').next().unwrap())
+                    .fetch_one(fixture.store.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(claimed, 0, "a refused request must not use up the token");
+            let body = json!({field: token, "contract_version": 2});
+            let (status, headers, body) = request(&fixture.app, "POST", path, None, Some(body)).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(headers["cache-control"], "no-store");
+            assert!(data(&body).get("org").is_none() && data(&body).get("org_id").is_none());
         }
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounts_token_operations")
-                .fetch_one(fixture.store.pool())
-                .await
-                .unwrap(),
-            claimed
-        );
     }
 
     #[tokio::test]
@@ -3562,7 +3621,7 @@ mod tests {
             "POST",
             "/api/v1/auth/exchange",
             None,
-            Some(json!({"short_lived_token":"slt_single_use","org_id":"browser"})),
+            Some(json!({"short_lived_token":"slt_single_use"})),
         )
         .await;
         assert_eq!(status, StatusCode::OK);

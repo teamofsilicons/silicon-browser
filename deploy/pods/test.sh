@@ -15,7 +15,7 @@ quick="${2:-}"
 case "$quick" in "" | --quick) ;; *) echo "FAILED: I don't know $quick"; exit 1 ;; esac
 
 # These versions of the `browser` command must keep working: people have them installed. They come from npm.
-[ -n "$quick" ] || export RELEASED_CLI="${RELEASED_CLI-3.2.0 3.1.0}"
+[ -n "$quick" ] || export RELEASED_CLI="${RELEASED_CLI-3.2.0 3.1.0 3.0.0}"
 
 lines=$(mktemp)
 trap 'rm -f "$lines"' EXIT
@@ -39,7 +39,7 @@ run() {
 }
 
 # shellcheck disable=SC2086 # nothing, or one word
-run "One copy" 7 two-copies.sh one
+run "One copy" 6 two-copies.sh one
 run "API" 400 api-test.sh $quick
 run "Two copies" 5 two-copies.sh two
 printf '\n== Results\n%s' "$results"

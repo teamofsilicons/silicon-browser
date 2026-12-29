@@ -6,14 +6,14 @@ read the web, from your own interface, app or script.
 - **Base URL:** `https://backend.browser.teamofsilicons.com`
 - **Version:** `v1`, in every path
 - **App ID in Silicon Accounts:** `browser`
-- **Every field and error:** [`/api/v1/openapi.json`](https://backend.browser.teamofsilicons.com/api/v1/openapi.json) (OpenAPI 3.1)
+- **Every field and error:** [`/v1/openapi.json`](https://backend.browser.teamofsilicons.com/v1/openapi.json) (OpenAPI 3.1)
 - **From Rust:** the [`silicon-browser` client](../crates/client/README.md) covers all of it
 - **License:** free for any use, see [License](#license)
 
 ## Start a browser in three requests
 
 ```sh
-API=https://backend.browser.teamofsilicons.com/api/v1
+API=https://backend.browser.teamofsilicons.com/v1
 
 # 1. Start an empty browser for 15 minutes.
 curl "$API/sessions" -H "Authorization: Bearer $TOKEN" \
@@ -67,7 +67,7 @@ Authorization: Bearer ACCESS_TOKEN
 3. Take `apps["browser"].access_token` from the sign-in response and send it as above.
 
 ```js
-const API = 'https://backend.browser.teamofsilicons.com/api/v1';
+const API = 'https://backend.browser.teamofsilicons.com/v1';
 const token = session.apps['browser'].access_token;
 
 const answer = await fetch(`${API}/profiles?limit=20`, {
@@ -114,8 +114,9 @@ can revoke the entire family.
 An expired, revoked or wrong token answers `401 unauthenticated`. Renew the token
 once and repeat the request. If that fails too, ask the person to sign in again.
 
-- Access removed in Silicon Accounts stops working here at once in most cases, and
-  within 15 seconds at the latest.
+- A sign-out or removed access in Silicon Accounts stops working here within a second in
+  most cases, and within 3 minutes at the latest. Starting a browser, ending a profile and
+  getting a live or control address always ask Accounts first.
 - The header `x-sb-auth-rejected: 1` means that the request was refused before it
   did anything, so it is safe to repeat, even a `POST`.
 - A browser which is already running keeps running until it ends or expires. End
@@ -146,37 +147,37 @@ doesn't exist. Something you may see but not change answers `403 forbidden`.
 | | |
 | --- | --- |
 | **Account** | |
-| `GET /api/v1/me` | The account this token belongs to |
-| `GET /api/v1/services` | What this server offers now, such as `["profile","session","search"]` |
+| `GET /v1/me` | The account this token belongs to |
+| `GET /v1/services` | What this server offers now, such as `["profile","session","search"]` |
 | **Profiles**: browsers that stay signed in | |
-| `GET /api/v1/proxy-locations` | Countries a profile can browse from |
-| `GET /api/v1/profiles` | List |
-| `POST /api/v1/profiles` | Create |
-| `GET /api/v1/profiles/{id}` | Read |
-| `PATCH /api/v1/profiles/{id}` | Rename or share |
-| `POST /api/v1/profiles/{id}/end` | Retire |
+| `GET /v1/proxy-locations` | Countries a profile can browse from |
+| `GET /v1/profiles` | List |
+| `POST /v1/profiles` | Create |
+| `GET /v1/profiles/{id}` | Read |
+| `PATCH /v1/profiles/{id}` | Rename or share |
+| `POST /v1/profiles/{id}/end` | Retire |
 | **Sessions**: running browsers | |
-| `GET /api/v1/sessions` | List |
-| `POST /api/v1/sessions` | Start |
-| `GET /api/v1/sessions/{id}` | Read |
-| `POST /api/v1/sessions/{id}/end` | End |
-| `GET /api/v1/sessions/{id}/connection` | Address for controlling it |
-| `POST /api/v1/sessions/{id}/live` | Link for watching it |
-| `POST /api/v1/sessions/{id}/live/redeem` | Address for showing it in your page |
+| `GET /v1/sessions` | List |
+| `POST /v1/sessions` | Start |
+| `GET /v1/sessions/{id}` | Read |
+| `POST /v1/sessions/{id}/end` | End |
+| `GET /v1/sessions/{id}/connection` | Address for controlling it |
+| `POST /v1/sessions/{id}/live` | Link for watching it |
+| `POST /v1/sessions/{id}/live/redeem` | Address for showing it in your page |
 | **Recordings** | |
-| `GET /api/v1/recordings` | List |
-| `GET /api/v1/recordings/{session_id}` | Read, with the link to the video |
-| `POST /api/v1/recordings/{session_id}/request` | Ask for an archived video |
-| `POST /api/v1/recordings/{session_id}/trash` | Trash |
+| `GET /v1/recordings` | List |
+| `GET /v1/recordings/{session_id}` | Read, with the link to the video |
+| `POST /v1/recordings/{session_id}/request` | Ask for an archived video |
+| `POST /v1/recordings/{session_id}/trash` | Trash |
 | **Usage** | |
-| `GET /api/v1/usage` | List by session |
-| `GET /api/v1/usage/{session_id}` | One session |
-| `GET /api/v1/usage/limits` | How many browsers can run at once |
+| `GET /v1/usage` | List by session |
+| `GET /v1/usage/{session_id}` | One session |
+| `GET /v1/usage/limits` | How many browsers can run at once |
 | **Reading the web** | |
-| `POST /api/v1/search` | Search |
-| `POST /api/v1/fetch` | Read pages as Markdown, HTML or JSON |
+| `POST /v1/search` | Search |
+| `POST /v1/fetch` | Read pages as Markdown, HTML or JSON |
 
-The [OpenAPI document](https://backend.browser.teamofsilicons.com/api/v1/openapi.json)
+The [OpenAPI document](https://backend.browser.teamofsilicons.com/v1/openapi.json)
 has the fields, limits, errors and a full example for each one. It is generated
 from the server's own types.
 
@@ -420,8 +421,8 @@ async function* sessions(filter) {
 }
 ```
 
-Something created while you read never shifts a page. Without `limit` you get the
-whole list in one answer.
+Something created while you read never shifts a page. Without `limit` a page has 50
+entries.
 
 **Filters.** Join steps with `->`. Everything has to match. Encode the value in the URL.
 
@@ -458,13 +459,15 @@ Every error looks like this:
   "error": {
     "code": "profile_busy",
     "message": "profile already has a live session",
+    "hint": "Wait until the session in details.session_id has ended, or use another profile.",
     "details": { "session_id": "01a2ab44-059a-7620-9d6a-ca93830eec87" },
     "request_id": "01a2ab55-8472-79d3-b5e2-2ada7e29ade2"
   }
 }
 ```
 
-Decide by `code`. `message` is for people and can change. `fields` names the fields
+Decide by `code`. `message` says what went wrong and `hint` what to do next; both are for
+people and can change. `fields` names the fields
 at fault, `retry_after_ms` says how long to wait.
 
 | Status | Codes | What to do |
@@ -503,7 +506,7 @@ of the services behind it as `429` or `503`, so always respect `Retry-After`.
 | --- | --- |
 | Browsers at once | Shared by everyone: `GET /usage/limits` |
 | Request body | 2 MiB |
-| Entries on a page | 200 |
+| Entries on a page | 50 when you do not say, 200 at most |
 | Session name, description | 120 and 2,000 characters |
 | Profile name | 100 characters |
 | End note | 4,000 characters |
@@ -512,14 +515,19 @@ of the services behind it as `429` or `503`, so always respect `Retry-After`.
 | URLs in one `fetch` | 1,000 |
 | Filter | 16,384 characters, 64 steps |
 
+The usage of a running browser is up to a minute old. Once it has ended, the numbers are final.
+
 Money is exact: `{"currency":"USD","micros":1250000}`
 is 1.25 USD.
 
 ## Versions
 
 New fields, operations and error codes can appear in `v1`. Nothing is removed from it
-or changes its meaning without a new version. `/sessions/{id}/commands` and
-`/sessions/{id}/logs` were removed for privacy and answer `410 command_history_removed`:
+or changes its meaning without a new version.
+
+Until version 4.0 the address was `/api/v1`. It still works and gives the same answers, except
+that a list without `limit` is complete there. Use `/v1` for anything new.
+
 Browser does not see or keep what you do in a browser.
 
 ## Ideas for interfaces
@@ -535,17 +543,17 @@ There is nothing to pay for that permission, and you don't have to credit Browse
 ask us first.
 
 This is about the API. Browser's source code has its own
-[MIT license](https://github.com/unlikefraction/silicon-browser/blob/main/LICENSE).
+[MIT license](https://github.com/teamofsilicons/silicon-browser/blob/main/LICENSE).
 
 ## Something doesn't work?
 
-[Open an issue](https://github.com/unlikefraction/silicon-browser/issues) with the
+[Open an issue](https://github.com/teamofsilicons/silicon-browser/issues) with the
 `x-request-id` of the answer, the time and the `code`. Leave out tokens, `cdp_url`,
 live links and recording links.
 
 ## For the Browser website only
 
-`POST /api/v1/auth/attempts` and `POST /api/v1/auth/attempts/{attempt_id}/exchange`
+`POST /v1/auth/attempts` and `POST /v1/auth/attempts/{attempt_id}/exchange`
 belong to the sign-in on the Browser website, and browsers on other origins can't call
 them. The website starts with `{"identity_kind":"carbon"}` and gets `attempt_id`,
 `state` and `authorize_url`; Browser owns the PKCE verifier. After the registered

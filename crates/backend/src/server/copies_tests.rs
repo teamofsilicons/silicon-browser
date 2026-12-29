@@ -198,43 +198,27 @@ async fn a_claim_on_a_stop_ends_with_its_request_and_with_its_copy() {
     assert_eq!(claim(&one).await, crate::store::StopClaim::Taken);
 }
 
+/// The webhook reaches one copy. The connection for sign-outs is down here, so the message between them counts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_change_of_access_clears_the_sign_ins_of_every_copy() {
+async fn every_copy_hears_which_account_changed() {
     use hmac::Mac as _;
     let one = fixture().await;
     let two = one.second_copy().await;
-    let caches = [Arc::new(crate::auth_cache::AuthorizationCache::default()), Arc::default()];
+    let changes: [Arc<crate::account_changes::AccountChanges>; 2] = Default::default();
     let mut listening = tokio::task::JoinSet::new();
-    let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    for (store, cache) in [&one.store, &two.store].into_iter().zip(&caches) {
-        let (cache, heard) = (cache.clone(), heard.clone());
-        listening.spawn(listen(store.clone(), move |message| {
-            if matches!(message, Message::AccountsChanged | Message::Missed) {
-                cache.invalidate();
-                heard.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
+    let ready = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    for (store, changes) in [&one.store, &two.store].into_iter().zip(&changes) {
+        let (changes, ready) = (changes.clone(), ready.clone());
+        listening.spawn(listen(store.clone(), move |message| match message {
+            Message::AccountsChanged(account) => changes.note(&account),
+            _ => drop(ready.fetch_add(1, std::sync::atomic::Ordering::SeqCst)),
         }));
     }
-    let count = || heard.load(std::sync::atomic::Ordering::SeqCst);
-    wait_until("both copies listening", async || count() == 2).await;
-
-    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let sign_in = async |cache: &crate::auth_cache::AuthorizationCache| {
-        cache
-            .resolve("oat_owner", || {
-                asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                async { Ok(principal("si:owner-1", IdentityKind::Silicon, true)) }
-            })
-            .await
-            .unwrap();
-        asked.load(std::sync::atomic::Ordering::SeqCst)
-    };
-    assert_eq!(sign_in(&caches[1]).await, 1);
-    assert_eq!(sign_in(&caches[1]).await, 1, "the second time comes from memory");
+    wait_until("both copies listening", async || ready.load(std::sync::atomic::Ordering::SeqCst) == 2).await;
 
     let (id, now) = (Uuid::new_v4().to_string(), Utc::now());
     let body = json!({ "event_id": id, "type": "membership.access_removed", "app_id": "browser", "silicon": null,
-        "occurred_at": now.to_rfc3339() })
+        "occurred_at": now.to_rfc3339(), "data": { "uuid": "ada" } })
     .to_string();
     let mut mac = hmac::Hmac::<sha2_10::Sha256>::new_from_slice(b"whsec_test_secret").unwrap();
     mac.update(format!("{}.{body}", now.timestamp()).as_bytes());
@@ -246,23 +230,14 @@ async fn a_change_of_access_clears_the_sign_ins_of_every_copy() {
         .body(Body::from(body))
         .unwrap();
     let webhook =
-        crate::webhook::router(one.store.clone(), caches[0].clone(), "whsec_test_secret", "browser").unwrap();
+        crate::webhook::router(one.store.clone(), changes[0].clone(), "whsec_test_secret", "browser").unwrap();
     assert_eq!(webhook.oneshot(event).await.unwrap().status(), StatusCode::OK);
-    wait_until("both copies hearing of it", async || count() == 4).await;
-    assert_eq!(sign_in(&caches[1]).await, 2, "the copy which got no webhook asks Accounts again");
-
-    // A copy which may have missed a message trusts nothing it learned before.
-    sqlx::query(
-        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
-         WHERE datname = current_database() AND pid <> pg_backend_pid() AND query LIKE 'LISTEN%'",
-    )
-    .execute(one.store.pool())
-    .await
-    .unwrap();
-    wait_until("both copies noticing the lost connection", async || count() >= 6).await;
-    assert_eq!(sign_in(&caches[1]).await, 3);
+    assert!(changes[0].lately("ada"));
+    wait_until("the other copy hearing of it", async || changes[1].lately("ada")).await;
+    assert!(!changes[1].lately("bob"), "nobody else is asked about again");
+    // The version before this one names nobody.
     sqlx::query("SELECT pg_notify('sb_accounts_changed', '')").execute(one.store.pool()).await.unwrap();
-    wait_until("both copies listening again", async || count() >= 8).await;
+    wait_until("a message about everybody", async || changes[1].lately("bob")).await;
 }
 
 #[tokio::test]

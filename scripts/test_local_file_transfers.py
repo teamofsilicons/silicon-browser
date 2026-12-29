@@ -57,7 +57,7 @@ def main():
                     pass
 
                 def do_GET(self):
-                    if self.path.startswith("/api/"):
+                    if self.path.startswith("/v1/"):
                         api_requests.append(("GET", self.path))
                     if self.path == "/fixture":
                         self.respond(b"<!doctype html><title>File transfer fixture</title>", "text/html")
@@ -66,7 +66,7 @@ def main():
                             self.send_error(403)
                         else:
                             self.respond(payload, "application/octet-stream")
-                    elif self.path == "/api/v1/sessions/local-transfer/connection":
+                    elif self.path == "/v1/sessions/local-transfer/connection":
                         self.respond_json({
                             "session_id": "local-transfer", "principal_id": "11111111-1111-4111-8111-111111111111",
                             "cdp_url": cdp, "expires_at": "2099-01-01T00:00:00Z",
@@ -174,7 +174,7 @@ def main():
             assert sentinel.read_bytes() == b"sentinel"
             assert not list((root / "downloads").glob(".sb-download-*.part"))
             assert api_requests
-            assert all(request == ("GET", "/api/v1/sessions/local-transfer/connection")
+            assert all(request == ("GET", "/v1/sessions/local-transfer/connection")
                        for request in api_requests), api_requests
             assert not list(root.rglob("report-*.json"))
             print(json.dumps({"hidden_input": "passed", "snapshot_ref_multiple_files": "passed",

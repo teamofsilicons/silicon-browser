@@ -427,11 +427,19 @@ scenario('profiles shared by someone else are read-only', { accounts: [ATLAS_AUT
   await page.getByRole('link', { name: 'Start session' }).waitFor();
 });
 
+scenario('an ended session shows its own recording, and asks for no other', { accounts: [ADA_AUTH] }, async ({ page, backend }) => {
+  await page.goto(`${origin}/sessions/${S2}`, { waitUntil: 'load' });
+  await page.getByText('Watch recording').waitFor();
+  assert.equal(backend.sent(`GET /recordings/${S2}`).length, 1);
+  assert.equal(backend.sent('GET /recordings').length, 0);
+});
+
 scenario('recordings, usage and settings: polling, safe links, archive, hide, totals, account', { accounts: [ADA_AUTH], allowConsole: [/status of 503/] }, async ({ page, backend }) => {
   await page.goto(`${origin}/recordings`, { waitUntil: 'load' });
   const list = rows(page, 'Recordings'), links = page.getByRole('list', { name: 'Recordings' }).getByRole('link', { name: /^Watch / });
   await list.first().waitFor();
-  assert.deepEqual(await page.getByRole('list', { name: 'Recordings' }).locator('strong').allInnerTexts(), ['Vendor research', 'Checkout flow audit', 'Supplier onboarding', 'Hotel prices'], 'newest first');
+  // Not the inner texts: the browser leaves those empty for a row it has not drawn yet (content-visibility).
+  assert.deepEqual(await page.getByRole('list', { name: 'Recordings' }).locator('strong').allTextContents(), ['Vendor research', 'Checkout flow audit', 'Supplier onboarding', 'Hotel prices'], 'newest first');
   await list.getByText('This recording is not available yet.').waitFor(); await list.getByText('The browser service did not provide a recording for this session.').waitFor();
   assert.equal(await links.count(), 1, 'only the safe https link renders');
   assert.deepEqual(await links.first().evaluate(link => [link.getAttribute('href'), link.target, link.rel]), ['https://briefcase.example/recordings/checkout-flow-audit', '_blank', 'noopener noreferrer']);
@@ -590,7 +598,7 @@ scenario('addresses: each page has its headers, no page holds a sign-in code, an
   for (const address of [home.match(/\/_next\/static\/[^"]+\.css/)[0], home.match(/\/fonts\/[^"]+\.woff2/)[0], '/art/horizon-day-v1.webp']) {
     const response = await get(address); assert.equal(response.status(), 200, address); assert.equal(response.headers()['cache-control'], 'public, max-age=31536000, immutable', address);
   }
-  for (const address of ['/api/v1/me', '/auth/obo/callback', '/usage/more', '/app.html', '/docs/api.html', '/.env', '/docs/%2e%2e/.env', '/package.json', '/src/lib/serve.ts']) {
+  for (const address of ['/docs/IAM_5_MIGRATION.md', '/docs/operations/browser-next.md', '/api/v1/me', '/v1/me', '/auth/obo/callback', '/usage/more', '/app.html', '/docs/api.html', '/.env', '/docs/%2e%2e/.env', '/package.json', '/src/lib/serve.ts']) {
     const response = await get(address); assert.equal(response.status(), 404, address); assert.equal(response.headers()['content-security-policy'], PUBLIC, address);
   }
 });
