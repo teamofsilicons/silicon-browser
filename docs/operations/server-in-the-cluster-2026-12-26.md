@@ -1,6 +1,6 @@
-# The next Browser release
+# The server in the cluster, 26 December 2026
 
-Not released yet. This file collects what changes; it gets a version and a date with the release.
+What changed with the move to pods and Postgres. The program stayed at 3.2.0.
 
 ## For people who use the API
 

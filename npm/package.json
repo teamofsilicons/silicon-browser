@@ -1,6 +1,6 @@
 {
   "name": "silicon-browser",
-  "version": "3.2.0",
+  "version": "4.0.0",
   "description": "Silicon Browser managed CLI",
   "license": "MIT",
   "type": "module",
@@ -19,6 +19,6 @@
     "prepack": "node scripts/check-package.mjs",
     "prepare-release": "node scripts/prepare-release.mjs"
   },
-  "repository": "github:unlikefraction/silicon-browser",
+  "repository": "github:teamofsilicons/silicon-browser",
   "homepage": "https://browser.teamofsilicons.com"
 }

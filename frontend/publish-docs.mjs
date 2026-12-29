@@ -37,6 +37,6 @@ A Silicon starts here: install with \`npm install -g silicon-browser\`, get a to
 
 ## Source
 
-- [Rust client](https://github.com/unlikefraction/silicon-browser/blob/main/crates/client/README.md)
-- [Repository](https://github.com/unlikefraction/silicon-browser), MIT license
+- [Rust client](https://github.com/teamofsilicons/silicon-browser/blob/main/crates/client/README.md)
+- [Repository](https://github.com/teamofsilicons/silicon-browser), MIT license
 `);

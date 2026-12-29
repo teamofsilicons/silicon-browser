@@ -2,7 +2,7 @@
 
 `browser` uses Silicon Accounts and is distributed through Silicon Apps. Install
 on supported Linux targets with `silicon-apps install browser`. macOS and Linux
-can also use `npm install -g silicon-browser@3.2.0`. Apps owns
+can also use `npm install -g silicon-browser@4.0.0`. Apps owns
 updates; Browser does not run a second updater.
 
 ## Discovery and sign-in
@@ -146,9 +146,16 @@ website does. `session new` already connects in the background. The connection
 closes by itself when the session ends, or after 30 minutes without an action.
 
 `open` waits until the page has loaded completely. `snapshot -i` lists only what
-can be clicked or filled, which is faster than a full `snapshot`.
+can be clicked or filled.
 
-`browser run --help` prints the pinned controller's supported commands. Setup
+A snapshot stops after 20,000 characters and says so. Then take one part of the page
+with `-s SELECTOR`, or more of it with `--max-output CHARACTERS`. With `--json` it is
+always whole, and so is the output of every other command.
+
+`browser session end` also ends what still runs for the session on your machine.
+
+`browser run --help` explains the everyday commands on one page, and
+`browser run --help --all` lists everything the pinned controller supports. Setup
 uses the bundled native controller when available and checks its version and
 integrity. No Node runtime or local Chromium is required by the installed CLI.
 
@@ -187,6 +194,13 @@ watched for a week. `recording show` prints where the video is and until when.
 Automatic Briefcase delivery is retired with the old OBO protocol; see
 [recording status](BRIEFCASE_INTEGRATION.md). Native local recording commands
 continue writing files on the caller's machine.
+
+`session ls` prints one session on each line: its ID, its state with the time left, and its
+name, with tabs between them.
+
+Version 4.0 removed options of `search` and `fetch` which the service always refused:
+`--type`, `--recency`, `--after`, `--before`, `--pub-year-min`, `--pub-year-max`, `--ttl`,
+`--timeout`, `--include-selectors` and `--exclude-selectors`. Each one now says what to use.
 
 Search and fetch require sign-in but no profile/session. The API schedules the
 configured provider key pool. Browser capacity limits reflect the shared

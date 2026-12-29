@@ -568,7 +568,7 @@ fn document() -> Value {
             "summary": "Start real browsers, watch them live, and read the web.",
             "description": format!("Read the guide at {BROWSER_URL}/docs/api first: it explains \
                 sign-in, errors, retries and how to drive a browser."),
-            "contact": { "name": "Report a problem", "url": "https://github.com/unlikefraction/silicon-browser/issues" }
+            "contact": { "name": "Report a problem", "url": "https://github.com/teamofsilicons/silicon-browser/issues" }
         },
         "servers": [{ "url": BROWSER_BACKEND_URL }],
         "security": [{ "accessToken": [] }],

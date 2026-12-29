@@ -515,6 +515,8 @@ of the services behind it as `429` or `503`, so always respect `Retry-After`.
 | URLs in one `fetch` | 1,000 |
 | Filter | 16,384 characters, 64 steps |
 
+The usage of a running browser is up to a minute old. Once it has ended, the numbers are final.
+
 Money is exact: `{"currency":"USD","micros":1250000}`
 is 1.25 USD.
 
@@ -541,11 +543,11 @@ There is nothing to pay for that permission, and you don't have to credit Browse
 ask us first.
 
 This is about the API. Browser's source code has its own
-[MIT license](https://github.com/unlikefraction/silicon-browser/blob/main/LICENSE).
+[MIT license](https://github.com/teamofsilicons/silicon-browser/blob/main/LICENSE).
 
 ## Something doesn't work?
 
-[Open an issue](https://github.com/unlikefraction/silicon-browser/issues) with the
+[Open an issue](https://github.com/teamofsilicons/silicon-browser/issues) with the
 `x-request-id` of the answer, the time and the `code`. Leave out tokens, `cdp_url`,
 live links and recording links.
 

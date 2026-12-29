@@ -1,16 +1,24 @@
 # Deployment
 
-Vercel serves the website at `https://browser.teamofsilicons.com`. A native Rust
-API runs at `https://backend.browser.teamofsilicons.com`, on an AWS server shared
-with other products, where Caddy passes requests on to it. Neither goes through the
-other: the pages in a visitor's browser call the API directly. Browser's part of the
-AWS server is in `deploy/shared-host/`. Local CLI controllers connect directly to
-remote browsers. The API host needs no Chromium or browser controller.
+Vercel serves the website at `https://browser.teamofsilicons.com`. The Rust API runs at
+`https://backend.browser.teamofsilicons.com` as pods in our cluster, with its records in
+Postgres and its videos in S3; [Browser as pods](../deploy/pods/README.md) has the details.
+Neither goes through the other: the pages in a visitor's browser call the API directly.
+Local CLI controllers connect directly to remote browsers. The API needs no Chromium or
+browser controller.
+
+A merge into `staging` tests everything and stores the image. A merge of `staging` into
+`main` puts that image live, then the website, and takes both back if the server fails.
+
+Until 26 December 2026 the API ran on a server of its own with Caddy and SQLite. What
+belongs to that server is still here and is used by nothing else: in `deploy/`, `aws-native.json`,
+`install-native.sh`, `release-native.py`, `shared-host/`, `silicon-browser.service`,
+`backup.py`, `silicon-browser-backup.*` and `migrate_account_uuids.py`.
 
 ## Backend configuration
 
-Build `cargo build --locked --release -p silicon-browser-backend` for the host.
-Run under its service manager with the private environment shown in
+To run it yourself, build `cargo build --locked --release -p silicon-browser-backend` and
+start it with the private environment shown in
 [.env.example](../.env.example). Set `ACCOUNTS_APP_ID=browser` and
 `ACCOUNTS_APP_SECRET` to Browser's `sa_app_` secret. The browser-provider key
 is required; search is enabled by a comma-separated `TINYFISH_API_KEYS` pool.
@@ -37,9 +45,8 @@ sign-ins of one Accounts mean nothing to another. Start with a new `SB_DATABASE_
 
 Any website may call the API with an access token: it answers every origin, never
 with credentials, and lets browsers remember that for two hours. Only the website's
-own sign-in, `/api/v1/auth/attempts*`, is limited to
-`SILICON_BROWSER_URL`. Do not add CORS
-headers in Caddy.
+own sign-in, `/v1/auth/attempts*`, is limited to
+`SILICON_BROWSER_URL`. Do not add CORS headers in front of it.
 
 While a session runs, the API keeps one WebSocket to its remote browser, which
 makes pages open in the session's language. The host therefore needs outbound
@@ -53,7 +60,14 @@ Retain the stable `SB_ENCRYPTION_KEY` across restarts and upgrades. Terminate HT
 ingress, and let nothing in between collect answers before passing them on: a long
 `fetch` keeps its connection alive with single spaces. The log is one JSON object a line.
 
-`/healthz` says that the process runs and asks nobody. `/readyz` answers 200 while the
+The API is served at `/v1`. Programs before 4.0 call `/api/v1`: one function in front of the
+router, `in_front` in `crates/backend/src/server.rs`, leads them to the same routes. Deploy the
+API before a website or a program which calls `/v1`.
+
+The API asks Accounts once about each access token and then keeps a connection to it, which
+says when a sign-in ends. While that connection is down, an answer counts for 3 minutes at most.
+
+`/healthz` and `/health` say `ok` when the process runs, and ask nobody. `/readyz` answers 200 while the
 database answers, and 503 from the moment the server is told to stop. Test authenticated
 API and provider paths separately.
 
@@ -197,7 +211,7 @@ the addresses that can carry a sign-in code or a live invitation. Files under
 `/fonts/` and `/art/` carry a version in their name: change the name when you
 change the file.
 
-After a deployment, verify the table above, and that `/api/v1/me` returns 404. The
+After a deployment, verify the table above, and that `/v1/me` returns 404. The
 dashboard's `Content-Security-Policy` must name the backend in `connect-src`, and the
 public pages' must say `connect-src 'none'`. To roll back, promote the previous
 deployment in Vercel. A page loads all its files when it opens, so a tab opened on an
@@ -281,7 +295,7 @@ before and after, in `/aws/lambda/silicon-browser-production-recording-compresso
 ## Release
 
 Silicon Apps hosts CLI packages and updates, not the API/frontend. Follow
-[Apps distribution](APPS.md) to build native packages and publish Browser 3.2.0.
+[Apps distribution](APPS.md) to build native packages and publish Browser 4.0.0.
 Do not release a CLI against an API still running the old auth contract.
 Keep secrets, backups and operational data outside packages. Run an actual
 restore check and a provider session smoke test before production cutover.

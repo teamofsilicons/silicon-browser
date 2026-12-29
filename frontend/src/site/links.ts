@@ -1,5 +1,5 @@
 export { ACCOUNTS, BACKEND as API, COMPANY, DEVELOPERS, SITE } from '@/lib/endpoints';
-export const GITHUB = 'https://github.com/unlikefraction/silicon-browser';
+export const GITHUB = 'https://github.com/teamofsilicons/silicon-browser';
 export const APP = '/sessions';
 
 /** The pages in the bar at the top, in order. */

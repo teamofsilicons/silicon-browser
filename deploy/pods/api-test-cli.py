@@ -29,6 +29,7 @@ import uuid
 from pathlib import Path
 
 OPTIONS = argparse.Namespace()
+ADDRESS = {True: "SB_BACKEND_URL", False: "SILICON_BROWSER_BACKEND_URL"}   # the name until 3.2.0, and since 4.0
 RESULTS = {"ok": 0, "failed": []}
 
 
@@ -77,7 +78,7 @@ class Command:
 
     def __call__(self, *words, server=None, seconds=120):
         settings = {"PATH": os.environ["PATH"], "HOME": self.home, "SB_HOME": f"{self.home}/state",
-                    "SB_BACKEND_URL": server or self.server}
+                    ADDRESS[self.version.startswith("3.")]: server or self.server}
         started = time.time()
         try:
             done = subprocess.run([self.program, *words], env=settings, capture_output=True, text=True, timeout=seconds)
