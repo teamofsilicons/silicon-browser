@@ -26,9 +26,9 @@ each check and removes everything again. At the end it gives separate results fo
 It ends with 0 only if all of them ran and passed. `--quick` after the name leaves out what the API test only sees by
 waiting. It also uses the released `browser` commands named in `test.sh`, which come from npm.
 
-GitHub does the same, and runs all Rust tests, for every pull request and every push to `main` that changes the
-backend (`.github/workflows/backend.yml`). After a merge the shared workflow deploys the image it has just tested, but
-only while the variable `SILICON_DEPLOYS` is `on`.
+GitHub does the same, and runs all Rust tests, for every pull request and every push to `staging`
+(`.github/workflows/backend.yml`). A push to `staging` stores the tested image. A merge of `staging` into `main` puts
+that image live, but only while the variable `SILICON_DEPLOYS` is `on`. The website follows in the same run.
 
 ## Several copies
 

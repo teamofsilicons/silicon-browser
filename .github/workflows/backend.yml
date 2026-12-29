@@ -1,21 +1,20 @@
-# All backend checks: the Rust tests, then the image with every API call, restarts and `migrate`.
-# On main the shared deploy workflow follows. It deploys nothing until the variable SILICON_DEPLOYS is on.
+# All backend checks: the Rust tests, then the image with every API call, restarts and `migrate`. A push to staging also
+# stores the tested image. A push to main puts that image live, publishes the website, and puts both back when the
+# backend fails. How it works and what to do when it is stuck: DEPLOYS.md in teamofsilicons/silicon-infrastructure.
 name: Backend
 
 on:
   pull_request:
-    branches: [staging]
-    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main, staging]
 
 permissions: {}
 
-# A newer push replaces a running check, but never a running deploy. A push and a pull request of the same branch
-# must not share a group: the pull request of next/pods tests nothing itself, and would stop the push that does.
+# Pull requests: only the newest commit is checked. main: one release at a time, and of the waiting ones only the newest stays.
+# staging has its own queue. In one queue with main, a push to staging would throw a waiting release away.
 concurrency:
-  group: backend-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: backend-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -26,36 +25,9 @@ env:
   CARGO_INCREMENTAL: '0'
 
 jobs:
-  changes:
-    name: What changed
-    if: ${{ github.head_ref != 'next/pods' || github.event.pull_request.head.repo.full_name != github.repository }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      backend: ${{ steps.look.outputs.backend }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-          filter: blob:none
-      - id: look
-        env:
-          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          backend=true
-          if [ "$GITHUB_REF" != refs/heads/next/pods ] && changed=$(git diff --name-only "$BEFORE...HEAD") &&
-            ! grep -qvE '\.md$|^docs/.*\.html$|^frontend/|^crates/(cli|client)/|^scripts/' <<<"$changed"; then
-            backend=false
-          fi
-          echo "backend=$backend" | tee -a "$GITHUB_OUTPUT"
-
   rust:
     name: Rust tests
-    needs: changes
-    if: ${{ needs.changes.outputs.backend == 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/staging') }}
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/staging'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     permissions:
@@ -93,6 +65,12 @@ jobs:
         env:
           RUSTDOCFLAGS: -Dwarnings
         run: cargo doc --workspace --no-deps --locked --keep-going 2>&1 | tee docs.txt
+      # The client needs the shared crate of the same version, which is published first, so only its files are looked at.
+      - name: Packages for crates.io
+        if: success() || failure()
+        run: |
+          cargo package -p silicon-browser-shared --locked --no-verify
+          cargo package -p silicon-browser --locked --list
       - name: What failed
         if: failure()
         run: |
@@ -101,19 +79,14 @@ jobs:
 
   images:
     name: Backend image and tests
-    needs: changes
-    if: ${{ needs.changes.outputs.backend == 'true' && github.event_name == 'pull_request' }}
+    if: github.event_name == 'pull_request'
     permissions:
       contents: read
     uses: teamofsilicons/silicon-infrastructure/.github/workflows/check.yml@main
 
   deploy:
     name: Deploy
-    needs: changes
-    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/main') }}
-    concurrency:
-      group: backend-deploy
-      cancel-in-progress: false
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/main')
     permissions:
       contents: read
       id-token: write
@@ -122,11 +95,24 @@ jobs:
     secrets:
       aws_account: ${{ secrets.SILICON_AWS_ACCOUNT }}
 
-  # The one result to require for a pull request. It must not say "passed" for next/pods, where the push is tested.
+  # It waits by itself until the new server is ready, and takes the website back if the server then fails.
+  website:
+    name: Website
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      actions: read
+      contents: write # moves the branch `website`, and nothing else
+      deployments: read
+    uses: teamofsilicons/silicon-infrastructure/.github/workflows/release-website.yml@main
+    with:
+      paths: frontend docs crates/client/README.md # everything the build reads
+      address: https://browser.teamofsilicons.com
+
+  # The one result to require for a pull request.
   passed:
     name: Backend checks
-    needs: [changes, rust, images]
-    if: ${{ always() && github.event_name == 'pull_request' && needs.changes.result != 'skipped' }}
+    needs: [rust, images]
+    if: ${{ always() && github.event_name == 'pull_request' }}
     permissions: {}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
