@@ -21,11 +21,11 @@ export default function Reference({ groups }: { groups: ReferenceGroup[] }) {
   return <DocsLayout current="/docs/reference" headings={groups.map(({ id, name }) => ({ id, text: name }))}>
     <Meta path="/docs/reference" title="API reference · Silicon Browser" description="Every operation of the Silicon Browser API, with its fields, errors and an example. Made from the OpenAPI 3.1 document." />
     <h1>API reference</h1>
-    <p>The base URL is <code>{API}/api/v1</code>. Send <code>Authorization: Bearer ACCESS_TOKEN</code> with every request, unless an operation says otherwise. The <a href="/docs/api">guide</a> explains sign-in, permissions and retries. For tools there is <a href="/docs/openapi.json">openapi.json</a>.</p>
+    <p>The base URL is <code>{API}/v1</code>. Send <code>Authorization: Bearer ACCESS_TOKEN</code> with every request, unless an operation says otherwise. The <a href="/docs/api">guide</a> explains sign-in, permissions and retries. For tools there is <a href="/docs/openapi.json">openapi.json</a>.</p>
     {groups.map(group => <section key={group.id}>
       <h2 id={group.id}><a href={`#${group.id}`}>{group.name}</a></h2>
       <div className={styles.operations}>{group.operations.map(operation => <details key={operation.id} id={operation.id} name="operation">
-        <summary><b data-method={operation.method}>{operation.method}</b><code>{operation.path.replace('/api/v1', '')}</code><span>{operation.summary}</span></summary>
+        <summary><b data-method={operation.method}>{operation.method}</b><code>{operation.path.replace('/v1', '')}</code><span>{operation.summary}</span></summary>
         <div>
           <p dangerouslySetInnerHTML={{ __html: operation.description }} />
           {operation.open && <p><em>Needs no access token.</em></p>}

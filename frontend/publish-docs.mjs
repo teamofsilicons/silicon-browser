@@ -6,14 +6,12 @@ import { SITE } from './src/lib/endpoints.ts';
 const out = new URL('public/', import.meta.url);
 await rm(new URL('docs/', out), { recursive: true, force: true });
 
-async function publish(source, destination) {
-  await mkdir(destination, { recursive: true });
-  for (const entry of await readdir(source, { withFileTypes: true })) {
-    if (entry.isDirectory()) await publish(new URL(`${entry.name}/`, source), new URL(`${entry.name}/`, destination));
-    else if (entry.isFile() && (entry.name.endsWith('.md') || entry.name === 'openapi.json')) await copyFile(new URL(entry.name, source), new URL(entry.name, destination));
-  }
-}
-await publish(new URL('../docs/', import.meta.url), new URL('docs/', out));
+// What a user of Browser needs, and nothing else: docs/ also holds the team's own records.
+const docs = new URL('../docs/', import.meta.url);
+await mkdir(new URL('docs/interfaces/', out), { recursive: true });
+const interfaces = (await readdir(new URL('interfaces/', docs))).filter(name => name.endsWith('.md')).map(name => `interfaces/${name}`);
+for (const name of ['CLI.md', 'API.md', 'openapi.json', ...interfaces]) await copyFile(new URL(name, docs), new URL(`docs/${name}`, out));
+await copyFile(new URL('../crates/client/README.md', import.meta.url), new URL('docs/RUST.md', out));
 
 const pages = ['', '/poweruser', '/enterprise', '/developers', '/docs', '/docs/cli', '/docs/api', '/docs/reference', '/docs/rust', '/docs/interfaces/watch-and-take-over', '/docs/interfaces/stay-signed-in', '/docs/interfaces/research'];
 await writeFile(new URL('sitemap.xml', out), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${pages.map(page => `  <url><loc>${SITE}${page}</loc></url>`).join('\n')}\n</urlset>\n`);
@@ -28,6 +26,7 @@ A Silicon starts here: install with \`npm install -g silicon-browser\`, get a to
 
 - [Command line](${SITE}/docs/CLI.md): install, sign in, profiles, sessions, actions, language
 - [Interface API guide](${SITE}/docs/API.md): sign-in, permissions, live view, errors, retries, limits
+- [Rust client](${SITE}/docs/RUST.md): the same API with types
 - [OpenAPI 3.1 document](${SITE}/docs/openapi.json): every operation, field and error
 
 ## Use cases

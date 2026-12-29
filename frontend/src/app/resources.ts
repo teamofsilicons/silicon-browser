@@ -18,10 +18,11 @@ function paged<T>(path: string, filter: string, id: (item: T) => string): Resour
   };
 }
 const one = <T>(path: string): Resource<T> => ({ key: path, load: api => api.read<T>(path) });
-const whole = <T>(path: string, filter = ''): Resource<List<T>> => ({ key: `${path}?${filter}&all`, load: api => api.list<T>(path, { filter }) });
+const whole = <T>(path: string, filter = ''): Resource<List<T>> => ({ key: `${path}?${filter}&all`, load: api => api.all<T>(path, filter) });
 
 export const sessions = (filter = '') => paged<Session>('/sessions', filter, item => item.id);
 export const recordings = () => paged<Recording>('/recordings', '', item => item.session_id);
+export const recording = (id: string) => one<Recording>(`/recordings/${segment(id)}`);
 export const session = (id: string) => one<Session>(`/sessions/${segment(id)}`);
 export const profile = (id: string) => one<Profile>(`/profiles/${segment(id)}`);
 export const profiles = () => whole<Profile>('/profiles');
