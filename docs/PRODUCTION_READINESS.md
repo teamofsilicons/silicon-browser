@@ -1,11 +1,11 @@
 # Production readiness
 
-Browser 3.2.0 uses Silicon Accounts and Silicon Apps. The public API, Rust
+Browser uses Silicon Accounts and Silicon Apps. The public API, Rust
 client, CLI and website expose no organization selection. Permanent canonical
 Accounts UUIDv4s identify owners and grants. Credentials persist locally;
 refresh rotation is serialized and an uncertain exchange requires fresh login.
 
-The native API and the website, served by Caddy, run on a shared AWS server. CLI actions and
+The API runs as pods in our cluster with Postgres and S3, and Vercel serves the website. CLI actions and
 website live viewing connect directly to the browser provider. The API manages
 access, lifecycle and metadata; it never executes browser commands or receives
 their output. See [deployment](DEPLOYMENT.md), [HTTP API](API.md),

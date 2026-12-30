@@ -7,3 +7,6 @@
 __pycache__/
 /.vercel/
 /.mig/
+
+# Built by the release job, .github/workflows/apps.yml.
+/npm/bin/browser-*

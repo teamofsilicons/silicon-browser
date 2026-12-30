@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use silicon_browser_backend::account_changes::AccountChanges;
 use silicon_browser_backend::auth::AccountsIdentityProvider;
-use silicon_browser_backend::auth_cache::AuthorizationCache;
 use silicon_browser_backend::aws::Aws;
 use silicon_browser_backend::config::{Config, address_flags, database_url};
 use silicon_browser_backend::copies::{Message, listen};
@@ -117,11 +117,11 @@ async fn prepare(config: &Config) -> Result<(AppState, Router), String> {
     let store =
         Store::connect(&config.database_url, config.database_connections).await.map_err(|error| error.to_string())?;
     store.ensure_accounts_database().await.map_err(|error| error.to_string())?;
-    let cache = Arc::new(AuthorizationCache::default());
+    let changes = Arc::new(AccountChanges::default());
     let webhook = config
         .accounts_webhook_secret
         .as_deref()
-        .map(|secret| webhook::router(store.clone(), cache.clone(), secret, &config.accounts_app_id))
+        .map(|secret| webhook::router(store.clone(), changes.clone(), secret, &config.accounts_app_id))
         .transpose()?;
     let identity = AccountsIdentityProvider::connect(
         &config.accounts_backend_url,
@@ -130,7 +130,7 @@ async fn prepare(config: &Config) -> Result<(AppState, Router), String> {
     )
     .await
     .map_err(|error| error.to_string())?
-    .with_authorization_cache(cache.clone())
+    .with_account_changes(changes.clone())
     .with_store(store.clone());
     let browser: Arc<dyn BrowserProvider> = if config.practice_copy {
         Arc::new(PracticeBrowser)
@@ -190,8 +190,8 @@ async fn prepare(config: &Config) -> Result<(AppState, Router), String> {
     tokio::spawn(listen(store, {
         let state = state.clone();
         move |message| {
-            if matches!(message, Message::AccountsChanged | Message::Missed) {
-                cache.invalidate();
+            if let Message::AccountsChanged(account) = &message {
+                changes.note(account);
             }
             state.hear(&message);
         }

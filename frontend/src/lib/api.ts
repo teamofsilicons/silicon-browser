@@ -46,7 +46,7 @@ export class BrowserApi {
   }
   private async send<T>(path: string, method: string, body: unknown, session: AuthSession | null, idempotencyKey?: string): Promise<Envelope<T>> {
     if (this.closed) throw new ApiError('This workspace has been closed.');
-    const endpoint = `${this.origin}/api/v1${path}`;
+    const endpoint = `${this.origin}/v1${path}`;
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (session) headers.Authorization = `Bearer ${session.access_token}`;
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
@@ -129,11 +129,22 @@ export class BrowserApi {
     }
   }
   async read<T>(path: string): Promise<T> { return (await this.reread<T>(path)).data; }
-  /** One page of a list, or all of it without `limit`. */
+  /** One page of a list, of 50 without `limit`. */
   async list<T>(path: string, { filter, limit, cursor }: { filter?: string; limit?: number; cursor?: string } = {}): Promise<List<T>> {
     const query = new URLSearchParams({ ...(filter ? { filter } : {}), ...(limit ? { limit: String(limit) } : {}), ...(cursor ? { cursor } : {}) }).toString();
     const { data, next_cursor } = await this.reread<T[]>(`${path}${query ? `?${query}` : ''}`);
     return { items: data, next_cursor };
+  }
+  /** A whole list, however many pages it has. */
+  async all<T>(path: string, filter = ''): Promise<List<T>> {
+    const items: T[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.list<T>(path, { filter, limit: 200, cursor });
+      items.push(...page.items);
+      cursor = page.next_cursor ?? undefined;
+    } while (cursor);
+    return { items };
   }
 }
 export function safeHttps(value?: string, disallowedOrigin?: string): string | null {

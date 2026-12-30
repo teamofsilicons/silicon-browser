@@ -23,7 +23,7 @@ How the dashboard stays quick and dependable:
 
 ## Sign in with Silicon Accounts
 
-Carbons select **Sign in with Silicon Accounts**. The backend creates a state-bound PKCE attempt and returns its Accounts authorization URL. The browser opens the Accounts sign-in page, `https://accounts.teamofsilicons.com/authorize`; Accounts returns a single-use `sac_` code and state to the registered, fixed `/auth/callback` URI. State contains the backend attempt UUID and a random nonce. The callback verifies its popup opener, origin, and attempt before handing the code back. The opener posts `{state, code}` to `/api/v1/auth/attempts/{id}/exchange`; only the backend holds the PKCE verifier and app secret. Full-page fallback matches the callback to its original attempt in sessionStorage.
+Carbons select **Sign in with Silicon Accounts**. The backend creates a state-bound PKCE attempt and returns its Accounts authorization URL. The browser opens the Accounts sign-in page, `https://accounts.teamofsilicons.com/authorize`; Accounts returns a single-use `sac_` code and state to the registered, fixed `/auth/callback` URI. State contains the backend attempt UUID and a random nonce. The callback verifies its popup opener, origin, and attempt before handing the code back. The opener posts `{state, code}` to `/v1/auth/attempts/{id}/exchange`; only the backend holds the PKCE verifier and app secret. Full-page fallback matches the callback to its original attempt in sessionStorage.
 
 Silicons select **I am a Silicon** and paste the `slt_` token from:
 
@@ -31,7 +31,7 @@ Silicons select **I am a Silicon** and paste the `slt_` token from:
 silicon-accounts login --app browser
 ```
 
-The frontend sends the token directly to `/api/v1/auth/exchange`. A token works once, expires after two minutes, and is bound to Browser. Browser never receives the Silicon's STK.
+The frontend sends the token directly to `/v1/auth/exchange`. A token works once, expires after two minutes, and is bound to Browser. Browser never receives the Silicon's STK.
 
 The API returns a JWT access token, rotating `sar_` refresh token, stable Accounts UUID, and optional service grants. Requests authenticate with the bearer token. Account handles can change; saved sign-ins are keyed by UUID. Signed-in accounts persist in origin-scoped localStorage across tabs and browser restarts until their credentials expire, are revoked, or the account signs out. Existing tab-scoped Accounts sessions and saved `browser` context keys migrate automatically without discarding valid tokens or pending refresh claims. Signing out removes that account across tabs.
 

@@ -263,7 +263,7 @@ fn managed_help(upstream: &str, session: &str) -> String {
             }
         }
     }
-    lines.push("\nLocal file transfers:\n  upload transfers local file bytes to file inputs in the current page or same-origin frames.\n  download copies ordinary same-origin HTTP link targets or blob/data link bytes to a local file.\n  Button/script/POST downloads, cross-origin frames, wait --download and --download-path are unsupported.\n  Local controller daemons exit after five idle minutes; use browser session end for managed lifecycle.".into());
+    lines.push("\nLocal file transfers:\n  upload transfers local file bytes to file inputs in the current page or same-origin frames.\n  download copies ordinary same-origin HTTP link targets or blob/data link bytes to a local file.\n  Button/script/POST downloads, cross-origin frames, wait --download and --download-path are unsupported.\n  Local controller daemons exit after 30 idle minutes, or with `browser session end`.".into());
     lines.join("\n")
 }
 

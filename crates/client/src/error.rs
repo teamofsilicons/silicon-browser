@@ -10,9 +10,11 @@ pub enum Error {
     Api {
         code: String,
         message: String,
+        /// What to do next, when the service says so.
+        hint: Option<Box<str>>,
         fields: Box<[FieldError]>,
         details: Box<BTreeMap<String, String>>,
-        request_id: Option<String>,
+        request_id: Option<Box<str>>,
         retry_after_ms: Option<u64>,
     },
     Protocol(String),
@@ -53,7 +55,7 @@ impl fmt::Display for Error {
         match self {
             Self::Local(message) => formatter.write_str(message),
             Self::Transport(message) => write!(formatter, "Silicon Browser could not be reached: {message}"),
-            Self::Api { code, message, details, request_id, .. } => {
+            Self::Api { code, message, hint, details, request_id, .. } => {
                 write!(formatter, "{code}: {message}")?;
                 if !details.is_empty() {
                     formatter.write_str(" (")?;
@@ -64,6 +66,9 @@ impl fmt::Display for Error {
                         write!(formatter, "{key}: {value}")?;
                     }
                     formatter.write_str(")")?;
+                }
+                if let Some(hint) = hint {
+                    write!(formatter, ". {hint}")?;
                 }
                 if let Some(request_id) = request_id {
                     write!(formatter, " [request_id: {request_id}]")?;
@@ -82,9 +87,10 @@ impl From<ApiErrorEnvelope> for Error {
         Self::Api {
             code: envelope.error.code,
             message: envelope.error.message,
+            hint: envelope.error.hint.map(String::into_boxed_str),
             fields: envelope.error.fields.into_boxed_slice(),
             details: Box::new(envelope.error.details),
-            request_id: envelope.error.request_id,
+            request_id: envelope.error.request_id.map(String::into_boxed_str),
             retry_after_ms: envelope.error.retry_after_ms,
         }
     }
@@ -109,6 +115,7 @@ mod tests {
             error: ApiError {
                 code: "profile_busy".into(),
                 message: "profile already has a live session".into(),
+                hint: Some("Wait until it has ended.".into()),
                 fields: Vec::new(),
                 details,
                 request_id: Some("request-1".into()),
@@ -118,6 +125,7 @@ mod tests {
         assert_eq!(error.details().unwrap()["actor_id"], "silicon-7");
         let rendered = error.to_string();
         assert!(rendered.contains("silicon-7"));
+        assert!(rendered.contains(". Wait until it has ended. [request_id"), "{rendered}");
         assert!(rendered.contains("2026-09-04T12:00:00Z"));
         assert!(rendered.contains("session-1"));
         assert!(rendered.contains("[request_id: request-1]"));

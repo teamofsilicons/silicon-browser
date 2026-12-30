@@ -25,7 +25,8 @@ fn options(database_url: &str, settings: [(&str, &str); 3]) -> StoreResult<PgCon
     if scheme == "sqlite" {
         return Err(StoreError::Invalid(
             "SB_DATABASE_URL leads to a SQLite file. Browser keeps its records in Postgres now: set a postgres:// \
-             address, and copy the file's records there with the move-data command"
+             address. How to copy the file's records there: \
+             deploy/pods/README.md, \"Old records\""
                 .into(),
         ));
     }

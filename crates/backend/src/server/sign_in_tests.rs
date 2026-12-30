@@ -2,7 +2,9 @@
 
 use super::*;
 use super::copies_contract::wait_until;
+use crate::account_changes::AccountChanges;
 use crate::auth::AccountsIdentityProvider;
+use ed25519_dalek::{Signer as _, SigningKey};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const ISSUER: &str = "https://accounts.example";
@@ -16,8 +18,40 @@ struct Accounts {
     go: Arc<Notify>,
     /// Whether those tokens are refused in the end.
     refuse_slow: Arc<AtomicBool>,
-    /// The access tokens it was asked about.
+    /// The access tokens it was asked about, by name.
     inspected: Arc<StdMutex<Vec<String>>>,
+    /// The names of tokens whose sign-in has ended.
+    ended: Arc<StdMutex<HashSet<String>>>,
+    /// Answers nothing but errors.
+    broken: Arc<AtomicBool>,
+    /// Whether it tells about sign-outs, and to whom.
+    feed: Arc<AtomicBool>,
+    listening: Arc<StdMutex<Vec<tokio::sync::mpsc::UnboundedSender<String>>>>,
+}
+
+fn key() -> SigningKey {
+    SigningKey::from_bytes(&[7; 32])
+}
+
+/// An access token as Accounts makes it, with a name.
+fn token_from(issuer: &str, name: &str) -> String {
+    let part = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
+    let claims = json!({"iss": issuer, "sub": ACCOUNT, "aud": "browser", "exp": Utc::now().timestamp() + 900,
+        "kind": "carbon", "id": "c:ada", "mid": format!("browser:{ACCOUNT}"), "fid": "f", "jti": name});
+    let text = format!("{}.{}", part(json!({"alg": "EdDSA", "typ": "JWT", "kid": "test"})), part(claims));
+    let signature = URL_SAFE_NO_PAD.encode(key().sign(text.as_bytes()).to_bytes());
+    format!("{text}.{signature}")
+}
+
+fn token(name: &str) -> String {
+    token_from(ISSUER, name)
+}
+
+/// The name of a token, or its last part when it has none.
+fn name_of(token: &str) -> String {
+    let claims = token.split('.').nth(1).and_then(|part| URL_SAFE_NO_PAD.decode(part).ok());
+    let name = claims.and_then(|claims| serde_json::from_slice::<Value>(&claims).ok()?["jti"].as_str().map(str::to_owned));
+    name.unwrap_or_else(|| token.rsplit('.').next().unwrap().to_owned())
 }
 
 impl Accounts {
@@ -27,25 +61,65 @@ impl Accounts {
         let accounts = self.clone();
         let app = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
             let accounts = accounts.clone();
-            async move { accounts.answer(uri.path(), &body).await }
+            async move {
+                match uri.path() {
+                    "/v1/events/stream" => accounts.stream(),
+                    "/v1/events/ack" => StatusCode::NO_CONTENT.into_response(),
+                    path => accounts.answer(path, &body).await.into_response(),
+                }
+            }
         });
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         address
     }
 
+    fn stream(&self) -> Response {
+        if !self.feed.load(Ordering::SeqCst) {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        let (tell, told) = tokio::sync::mpsc::unbounded_channel();
+        tell.send("event: reset\ndata: {}\nid: 1\n\nevent: ready\ndata: {}\n\n".to_owned()).unwrap();
+        self.listening.lock().unwrap().push(tell);
+        let frames = futures_util::stream::unfold(told, |mut told| async move {
+            told.recv().await.map(|frame| (Ok::<_, std::convert::Infallible>(frame), told))
+        });
+        ([(CONTENT_TYPE, "text/event-stream")], Body::from_stream(frames)).into_response()
+    }
+
+    /// Ends the sign-in, and says so to everybody who listens.
+    fn sign_out(&self, name: &str) {
+        self.ended.lock().unwrap().insert(name.to_owned());
+        for listener in self.listening.lock().unwrap().iter() {
+            let event = json!({"account_uuid": ACCOUNT});
+            let _ = listener.send(format!("event: signed_out\ndata: {event}\nid: 2\n\n"));
+        }
+    }
+
     async fn answer(&self, path: &str, body: &str) -> (StatusCode, String) {
+        if self.broken.load(Ordering::SeqCst) {
+            return (StatusCode::BAD_GATEWAY, "{}".into());
+        }
         let form: HashMap<_, _> = url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
         let member = format!("browser:{ACCOUNT}");
         let answer = match path {
             "/.well-known/openid-configuration" => {
-                json!({"issuer": ISSUER, "authorization_endpoint": format!("{ISSUER}/authorize")})
+                json!({"issuer": ISSUER, "authorization_endpoint": format!("{ISSUER}/authorize"),
+                    "token_endpoint": format!("{ISSUER}/v1/oauth/token"), "jwks_uri": format!("{ISSUER}/keys"),
+                    "userinfo_endpoint": format!("{ISSUER}/v1/oauth/userinfo"),
+                    "revocation_endpoint": format!("{ISSUER}/v1/oauth/revoke"),
+                    "introspection_endpoint": format!("{ISSUER}/v1/oauth/introspect")})
+            }
+            "/.well-known/jwks.json" => {
+                let public = URL_SAFE_NO_PAD.encode(key().verifying_key().to_bytes());
+                json!({"keys": [{"kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "kid": "test", "x": public}]})
             }
             "/v1/oauth/introspect" => {
-                self.inspected.lock().unwrap().push(form["token"].clone());
-                if form["token"].ends_with(".slow") {
+                let name = name_of(&form["token"]);
+                self.inspected.lock().unwrap().push(name.clone());
+                if name == "slow" {
                     self.go.notified().await;
                 }
-                if form["token"].ends_with(".ended") {
+                if name == "ended" || self.ended.lock().unwrap().contains(&name) {
                     return (StatusCode::OK, json!({"active": false}).to_string());
                 }
                 json!({"active": true, "iss": ISSUER, "sub": ACCOUNT, "aud": "browser", "client_id": "browser",
@@ -97,10 +171,14 @@ impl Accounts {
 
 /// The server as people reach it, with the real way to Accounts.
 async fn copy(store: Store, accounts: &str) -> (Router, AppState) {
+    copy_with(store, accounts, Arc::default()).await
+}
+
+async fn copy_with(store: Store, accounts: &str, changes: Arc<AccountChanges>) -> (Router, AppState) {
     let identity = AccountsIdentityProvider::connect(accounts, "browser".into(), "sa_app_test".into())
         .await
         .unwrap()
-        .with_authorization_cache(Arc::default());
+        .with_account_changes(changes);
     let browser = Arc::new(FakeBrowser::default());
     let state =
         AppState::new("https://browser.example", store, SecretBox::new(&[7; 32]), Arc::new(identity), browser, None)
@@ -270,15 +348,18 @@ async fn the_number_of_kept_tokens_has_no_limit_and_old_ones_are_forgotten() {
     assert_eq!(sign_in(&app, "slt_good").await.0, StatusCode::CONFLICT);
 }
 
-async fn me(app: &Router, token: &str) -> StatusCode {
-    request(app, "GET", "/api/v1/me", Some((token, "browser")), None).await.0
+/// Asks who somebody is, with the one token of this name.
+async fn me(app: &Router, name: &str) -> StatusCode {
+    static TOKENS: std::sync::LazyLock<StdMutex<HashMap<String, String>>> = std::sync::LazyLock::new(StdMutex::default);
+    let token = TOKENS.lock().unwrap().entry(name.to_owned()).or_insert_with(|| token(name)).clone();
+    request(app, "GET", "/api/v1/me", Some((&token, "browser")), None).await.0
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn made_up_refresh_tokens_disturb_nobody_who_is_signed_in() {
     let accounts = Accounts::default();
     let (app, _) = copy(Store::for_test().await, &accounts.start().await).await;
-    let person = "header.payload.person";
+    let person = "person";
     assert_eq!(me(&app, person).await, StatusCode::OK);
 
     let made_up = tokio::spawn({
@@ -296,7 +377,7 @@ async fn made_up_refresh_tokens_disturb_nobody_who_is_signed_in() {
     assert_eq!(accounts.times_inspected(person), 1, "the sign-in is still remembered");
 
     // Somebody whose sign-in is being looked at in this moment.
-    let slow = "header.payload.slow";
+    let slow = "slow";
     let looking = tokio::spawn({
         let app = app.clone();
         async move { me(&app, slow).await }
@@ -310,19 +391,77 @@ async fn made_up_refresh_tokens_disturb_nobody_who_is_signed_in() {
     assert_eq!(accounts.times_inspected(slow), 1);
 }
 
+/// 240 questions an hour were needed for one open page, when an answer counted for 15 seconds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_refresh_which_may_have_worked_forgets_the_remembered_sign_ins() {
+async fn one_sign_in_costs_one_question_and_ends_at_once_when_accounts_says_so() {
+    let accounts = Accounts::default();
+    accounts.feed.store(true, Ordering::SeqCst);
+    let (app, _) = copy(Store::for_test().await, &accounts.start().await).await;
+    assert_eq!(me(&app, "feed").await, StatusCode::OK);
+    wait_until("the connection for sign-outs", async || !accounts.listening.lock().unwrap().is_empty()).await;
+    for _ in 0..100 {
+        assert_eq!(me(&app, "feed").await, StatusCode::OK);
+    }
+    assert!(accounts.times_inspected("feed") <= 2, "once, and once more when the first came before the connection");
+    accounts.sign_out("feed");
+    wait_until("the sign-out", async || me(&app, "feed").await == StatusCode::UNAUTHORIZED).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_sign_out_cannot_undo_asks_accounts_every_time() {
+    let accounts = Accounts::default();
+    let (app, state) = copy(Store::for_test().await, &accounts.start().await).await;
+    let token = token("gone");
+    let auth = Some((token.as_str(), "browser"));
+    let wish = json!({"incognito": true, "name": "work", "description": "a task", "ttl": "15m"});
+    let (status, _, body) = request(&app, "POST", "/api/v1/sessions", auth, Some(wish.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let id = data(&body)["id"].as_str().unwrap().to_owned();
+    // Signed out, and nobody told us: no webhook, no connection.
+    accounts.ended.lock().unwrap().insert("gone".into());
+    let session = format!("/api/v1/sessions/{id}");
+    for (method, path, body) in [
+        ("POST", "/api/v1/sessions".to_owned(), Some(wish)),
+        ("GET", format!("{session}/connection"), None),
+        ("POST", format!("{session}/live"), None),
+        ("POST", format!("{session}/live/redeem"), Some(json!({"grant": "x"}))),
+        ("POST", "/api/v1/profiles/any/end".to_owned(), Some(json!({"note": "done"}))),
+    ] {
+        let (status, headers, _) = request(&app, method, &path, auth, body).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+        assert_eq!(headers["x-sb-auth-rejected"], "1", "nothing was done yet");
+    }
+    let started: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions").fetch_one(state.store.pool()).await.unwrap();
+    assert_eq!(started, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_token_which_cannot_be_checked_is_neither_good_nor_bad() {
     let accounts = Accounts::default();
     let (app, _) = copy(Store::for_test().await, &accounts.start().await).await;
-    let person = "header.payload.person";
-    assert_eq!(me(&app, person).await, StatusCode::OK);
-    let mut looked = 1;
-    for ending in ["good", "ended", "lost", "unreadable", "busy", "secret", "request"] {
-        sign_in(&app, &format!("sar_{ending}")).await;
-        looked += 1;
-        for _ in 0..2 {
-            assert_eq!(me(&app, person).await, StatusCode::OK);
-            assert_eq!(accounts.times_inspected(person), looked, "{ending}");
-        }
+    assert_eq!(me(&app, "known").await, StatusCode::OK);
+    accounts.broken.store(true, Ordering::SeqCst);
+    assert_eq!(me(&app, "known").await, StatusCode::OK, "an outage of Accounts signs nobody out");
+    assert_eq!(me(&app, "new").await, StatusCode::SERVICE_UNAVAILABLE);
+    // Not from this Accounts, and changed on the way: refused here, and never sent.
+    accounts.broken.store(false, Ordering::SeqCst);
+    let changed = token("changed").replace(".", "A.").replacen("A.", ".", 1);
+    for wrong in [token_from("https://other.example", "other"), changed, "a.b.c".into()] {
+        let (status, ..) = request(&app, "GET", "/api/v1/me", Some((&wrong, "browser")), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
+    assert_eq!(accounts.times_inspected("other") + accounts.times_inspected("changed"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_named_by_the_webhook_is_asked_about_at_once() {
+    let accounts = Accounts::default();
+    let changes = Arc::new(AccountChanges::default());
+    let (app, _) = copy_with(Store::for_test().await, &accounts.start().await, changes.clone()).await;
+    assert_eq!(me(&app, "removed").await, StatusCode::OK);
+    accounts.ended.lock().unwrap().insert("removed".into());
+    changes.note("somebody else");
+    assert_eq!(me(&app, "removed").await, StatusCode::OK);
+    changes.note(ACCOUNT);
+    assert_eq!(me(&app, "removed").await, StatusCode::UNAUTHORIZED);
 }

@@ -18,9 +18,16 @@ use std::{
 // Reconnecting costs several seconds, and an agent often thinks for longer than a few minutes
 // between commands. An idle controller holds one quiet connection until then.
 const IDLE_TIMEOUT_MS: &str = "1800000";
+/// A long page is 150,000 characters as a snapshot, more than an agent can use.
+const SNAPSHOT_LIMIT: &str = "20000";
+const LESS: &str = "Use -s SELECTOR for one part of the page, or -i for what can be clicked or filled.\n";
+const TRUNCATED: &str = "Use --max-output to adjust]";
+/// Ending a controller only closes a local process.
+const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 
 pub struct LocalController {
     binary: PathBuf,
+    whole: bool,
 }
 #[derive(Debug)]
 pub struct LocalExecution {
@@ -28,7 +35,12 @@ pub struct LocalExecution {
 }
 impl LocalController {
     pub fn new(binary: impl Into<PathBuf>) -> Self {
-        Self { binary: binary.into() }
+        Self { binary: binary.into(), whole: false }
+    }
+    /// Never cut a long snapshot, for a caller which saves it.
+    pub fn whole(mut self, whole: bool) -> Self {
+        self.whole = whole;
+        self
     }
     pub fn namespace(backend: &str, principal: &str, session: &str) -> String {
         let mut hash = Sha256::new();
@@ -75,6 +87,13 @@ impl LocalController {
             return self.download_local(connection, namespace, config, &argv, started_at, &mut emit);
         }
         let mut process = self.process(connection, namespace, config);
+        // Only here: what other commands print, and JSON, is often saved by a program.
+        let limited = !self.whole
+            && first_controller_command(&argv) == Some("snapshot")
+            && !argv.iter().any(|arg| matches!(arg.split('=').next(), Some("--json" | "--max-output")));
+        if limited {
+            process.env("AGENT_BROWSER_MAX_OUTPUT", SNAPSHOT_LIMIT);
+        }
         process.args(&argv).stdin(Stdio::inherit()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = process
             .spawn()
@@ -127,6 +146,9 @@ impl LocalController {
             }
         }
         out.push(&[], true, &mut |chunk| emit(&RunEvent::Stdout { chunk }));
+        if limited && out.captured.trim_end().ends_with(TRUNCATED) {
+            out.push(LESS.as_bytes(), true, &mut |chunk| emit(&RunEvent::Stdout { chunk }));
+        }
         err.push(&[], true, &mut |chunk| emit(&RunEvent::Stderr { chunk }));
         let result = RunResult {
             session_id: connection.session_id.clone(),
@@ -142,8 +164,32 @@ impl LocalController {
 }
 
 impl LocalController {
+    /// End the controller of a session which is over. Its browser is gone already, and no other session is touched:
+    /// each has a controller under a name of its own.
+    pub fn close(&self, namespace: &str, config: &Path) {
+        let mut process = Command::new(&self.binary);
+        Self::clean(&mut process, namespace, config);
+        process.arg("close").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let Ok(mut child) = process.spawn() else { return };
+        let deadline = Instant::now() + CLOSE_LIMIT;
+        while let Ok(None) = child.try_wait() {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn process(&self, connection: &SessionConnection, namespace: &str, config: &Path) -> Command {
         let mut process = Command::new(&self.binary);
+        Self::clean(&mut process, namespace, config);
+        process.env("AGENT_BROWSER_CDP", &connection.cdp_url);
+        process
+    }
+
+    fn clean(process: &mut Command, namespace: &str, config: &Path) {
         // User files resolve in the caller's current working directory. Ambient controller
         // configuration cannot replace this authenticated managed connection.
         for (key, _) in std::env::vars_os() {
@@ -156,13 +202,11 @@ impl LocalController {
             }
         }
         process
-            .env("AGENT_BROWSER_CDP", &connection.cdp_url)
             .env("AGENT_BROWSER_SESSION", namespace)
             .env("AGENT_BROWSER_CONFIG", config)
             .env("AGENT_BROWSER_IDLE_TIMEOUT_MS", IDLE_TIMEOUT_MS)
             // The caller cannot update the remote browser, so advice to do so is only noise.
             .env("AGENT_BROWSER_NO_VERSION_CHECK", "1");
-        process
     }
 }
 

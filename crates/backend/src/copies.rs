@@ -1,7 +1,7 @@
 //! Messages between the running copies of the server, through Postgres.
 //!
-//! A message only makes things faster. Whoever misses one still finds out: cached sign-ins last
-//! fifteen seconds, and every copy looks at the live sessions on a timer.
+//! A message only makes things faster. Whoever misses one still finds out: a sign-out also
+//! comes from Accounts itself, and every copy looks at the live sessions on a timer.
 
 use std::time::Duration;
 
@@ -22,10 +22,10 @@ const LAST_PAUSE: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
-    /// Messages may have been lost, so trust nothing which was learned before.
+    /// Messages may have been lost.
     Missed,
-    /// Somebody's access may have changed.
-    AccountsChanged,
+    /// Something about this account changed at Accounts. Nothing: nobody knows about whom it was.
+    AccountsChanged(String),
     /// A session's page language needs a new keeper.
     LanguageFree,
     /// This session is over.
@@ -55,7 +55,7 @@ async fn follow(store: &Store, heard: &impl Fn(Message)) -> StoreResult<std::con
     loop {
         match timeout(SILENCE, listener.try_recv()).await {
             Ok(Ok(Some(message))) => match message.channel() {
-                ACCOUNTS_CHANGED => heard(Message::AccountsChanged),
+                ACCOUNTS_CHANGED => heard(Message::AccountsChanged(message.payload().to_owned())),
                 LANGUAGE_FREE => heard(Message::LanguageFree),
                 LANGUAGE_STOPPED => heard(Message::LanguageStopped(message.payload().to_owned())),
                 _ => {}

@@ -6,7 +6,7 @@ The `browser` CLI and Rust client execute browser actions locally over the
 remote browser's direct connection. A Rust API manages access and metadata;
 a Next.js website built with Silicon UI provides Carbon sign-in and live viewing.
 
-Version 3.2.0 uses **Silicon Apps** for installation and updates, and **Silicon
+Version 4.0.0 uses **Silicon Apps** for installation and updates, and **Silicon
 Accounts** for sign-in. The hosted website is available at
 [browser.teamofsilicons.com](https://browser.teamofsilicons.com).
 
@@ -23,7 +23,7 @@ browser login status --json
 ```
 
 For macOS and Linux, the npm distribution is also available with
-`npm install -g silicon-browser@3.2.0`. See
+`npm install -g silicon-browser@4.0.0`. See
 [which systems Apps supports](docs/APPS.md#hosted-target-availability).
 
 A Silicon requests a short-lived token for Browser and exchanges it once:
@@ -99,7 +99,7 @@ can use: start browsers, embed the live view, control them with Playwright, read
 recordings and usage, search and fetch.
 
 - [Interface API guide](docs/API.md): sign-in, permissions, examples, errors, limits
-- [OpenAPI 3.1 document](docs/openapi.json), also served at `/api/v1/openapi.json`
+- [OpenAPI 3.1 document](docs/openapi.json), also served at `/v1/openapi.json`
 - [Rust client](crates/client/README.md)
 - Ideas: [watch and take over](docs/interfaces/watch-and-take-over.md),
   [stay signed in](docs/interfaces/stay-signed-in.md),

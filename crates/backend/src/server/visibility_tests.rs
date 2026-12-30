@@ -19,8 +19,6 @@ fn calls(profile: &str, session: &str) -> Vec<(&'static str, String, Option<Valu
         ("POST", format!("/api/v1/sessions/{session}/live"), None),
         ("POST", format!("/api/v1/sessions/{session}/live/redeem"), Some(json!({ "grant": "sb1.unknown" }))),
         ("GET", format!("/api/v1/sessions/{session}/connection"), None),
-        ("GET", format!("/api/v1/sessions/{session}/logs"), None),
-        ("POST", format!("/api/v1/sessions/{session}/commands"), Some(json!({}))),
         ("GET", format!("/api/v1/recordings/{session}"), None),
         ("POST", format!("/api/v1/recordings/{session}/request"), None),
         ("POST", format!("/api/v1/recordings/{session}/trash"), None),
@@ -79,7 +77,7 @@ async fn the_same_answer_for_everything_a_person_cannot_see() {
             compared += 1;
         }
     }
-    assert_eq!(compared, 60);
+    assert_eq!(compared, 54);
     assert_eq!(fixture.browser.stopped(), before, "nothing was done to them either");
     let owned = fixture.store.profile("browser", &owner(), &profile).await.unwrap();
     assert_eq!((owned.name.as_str(), owned.status), ("Private", ProfileStatus::Active));

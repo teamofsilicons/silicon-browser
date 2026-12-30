@@ -6,7 +6,7 @@ import { CopyButton } from '@teamofsilicons/silicon-ui/copy-button';
 import { useToastStack } from '@teamofsilicons/silicon-ui/toast-stack';
 import { bytes, cost, date, duration, left, traffic } from '@/lib/format';
 import { recordingStatusMessage } from '@/lib/recordings';
-import type { Session as SessionData } from '@/lib/types';
+import type { Recording as RecordingData, Session as SessionData } from '@/lib/types';
 import { languageName } from '../languages';
 import { EndDialog, Facts, Problem, Screen, Section, Status, styles, useNow, usePeople, Waiting } from '../parts';
 import * as resources from '../resources';
@@ -46,7 +46,7 @@ function Detail({ item }: { item: SessionData }) {
       ['Usage', `${cost(item.usage)}${traffic(item.usage) ? `, ${bytes(traffic(item.usage))} of traffic` : ''}`],
       item.end_note && ['Closing note', item.end_note],
     ]} />
-    {!live && <Recording id={item.id} />}
+    {!live && <Recording session={item} />}
     {live && <Section title="Use it from a terminal">
       <p className={styles.hint}>Read the page, click and type from the machine your agent runs on.</p>
       <div className={styles.command}><code>browser run {item.id} "snapshot -i"</code><CopyButton iconOnly variant="plain" value={`browser run ${item.id} "snapshot -i"`} label="Copy command" /></div>
@@ -62,9 +62,14 @@ export function EndSession({ item, open, onOpenChange }: { item: SessionData; op
     task={async note => { await workspace.endSession(item, note); toast({ type: 'success', title: 'Session ended', description: item.name }); }} />;
 }
 
-function Recording({ id }: { id: string }) {
-  const { data } = useApi(resources.recordings(), 10_000);
-  const item = data?.items.find(entry => entry.session_id === id);
+/** How long after its end a session may still have no recording, not even one that is being saved. */
+const RECORDING_APPEARS = 10 * 60_000;
+function Recording({ session }: { session: SessionData }) {
+  const resource = resources.recording(session.id), now = useNow();
+  const known = useWorkspace().cache.get<RecordingData>(resource.key).data;
+  const settling = known ? known.status === 'pending' : now - Date.parse(session.ended_at ?? session.expires_at) < RECORDING_APPEARS;
+  // A video that can be watched but isn't stored yet has a link that ends after an hour.
+  const { data: item } = useApi(resource, settling ? 10_000 : known?.status === 'available' && !known.storage ? 60_000 : undefined);
   if (!item) return null;
   const note = recordingStatusMessage(item) || recordingNote(item), action = item.status === 'available' && (!!item.briefcase_link || item.storage === 'archived');
   return <Section title="Recording">

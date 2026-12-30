@@ -7,7 +7,7 @@ const response = (data: unknown, status = 200, headers: Record<string, string> =
 function client(handler: (url: string, options: RequestInit) => Promise<Response>) { const api = new BrowserApi('https://backend.browser.teamofsilicons.com', ((url, options) => handler(String(url), options || {})) as typeof fetch); api.setSession(session()); return api; }
 
 test('API sends authorization directly to configured backend, without cookies or redirects', async () => {
-  const api = client(async (url, options) => { assert.equal(url, 'https://backend.browser.teamofsilicons.com/api/v1/profiles'); assert.equal(options.credentials, 'omit'); assert.equal(options.redirect, 'error'); assert.equal(options.cache, 'no-store'); assert.equal((options.headers as Record<string, string>).Authorization, 'Bearer eyJheader.eyJpayload.initial'); assert.equal((options.headers as Record<string, string>)['X-Org-Id'], undefined); return response([]); });
+  const api = client(async (url, options) => { assert.equal(url, 'https://backend.browser.teamofsilicons.com/v1/profiles'); assert.equal(options.credentials, 'omit'); assert.equal(options.redirect, 'error'); assert.equal(options.cache, 'no-store'); assert.equal((options.headers as Record<string, string>).Authorization, 'Bearer eyJheader.eyJpayload.initial'); assert.equal((options.headers as Record<string, string>)['X-Org-Id'], undefined); return response([]); });
   assert.deepEqual(await api.call('/profiles'), []);
 });
 test('pre-handler 401 refreshes and replays a mutation exactly once', async () => {
@@ -113,12 +113,18 @@ test('reading is repeated once when the server is busy or unreachable, and never
     assert.equal(calls, repeats ? 2 : 1, String(first));
   }
 });
+test('a whole list is read page by page', async () => {
+  const urls: string[] = [];
+  const api = client(async url => { urls.push(url.split('?')[1] ?? ''); return new Response(JSON.stringify(urls.length < 3 ? { data: [urls.length], next_cursor: `c${urls.length}` } : { data: [3] })); });
+  assert.deepEqual(await api.all('/profiles'), { items: [1, 2, 3] });
+  assert.deepEqual(urls, ['limit=200', 'limit=200&cursor=c1', 'limit=200&cursor=c2']);
+});
 test('lists send only the options they were given, and errors keep their code, details and wait', async () => {
   const urls: string[] = [];
   const api = client(async url => { urls.push(url); return new Response(JSON.stringify({ data: [1], next_cursor: 'c2' })); });
   assert.deepEqual(await api.list('/sessions', { filter: 'name:*a b*', limit: 50, cursor: 'c1' }), { items: [1], next_cursor: 'c2' });
   await api.list('/profiles');
-  assert.deepEqual(urls.map(url => url.split('/api/v1')[1]), ['/sessions?filter=name%3A*a+b*&limit=50&cursor=c1', '/profiles']);
+  assert.deepEqual(urls.map(url => url.split('/v1')[1]), ['/sessions?filter=name%3A*a+b*&limit=50&cursor=c1', '/profiles']);
   const busy = client(async () => new Response(JSON.stringify({ error: { code: 'profile_busy', message: 'In use', details: { session_id: 's1' }, retry_after_ms: 1500 } }), { status: 409 }));
   await assert.rejects(busy.call('/sessions', 'POST', {}), (error: ApiError) => { assert.deepEqual([error.code, error.details, error.retryAfterMs, error.status], ['profile_busy', { session_id: 's1' }, 1500, 409]); return true; });
 });

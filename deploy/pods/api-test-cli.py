@@ -5,7 +5,7 @@
   python3 api-test-cli.py --copy http://127.0.0.1:8081 --copy http://127.0.0.1:8082 3.2.0 3.1.0
 
 The first command gets the npm package of each version and compares its checksum with the npm registry. Only this one
-needs the internet. The second runs the Linux program from it with a home folder of its own and an invented account.
+needs the internet. The second runs the program from it with a home folder of its own and an invented account.
 One line for each check, exit code 1 if one failed.
 RELEASED_CLI="3.2.0 3.1.0" bash api-test.sh starts all that is needed.
 """
@@ -29,6 +29,7 @@ import uuid
 from pathlib import Path
 
 OPTIONS = argparse.Namespace()
+ADDRESS = {True: "SB_BACKEND_URL", False: "SILICON_BROWSER_BACKEND_URL"}   # the name until 3.2.0, and since 4.0
 RESULTS = {"ok": 0, "failed": []}
 
 
@@ -64,8 +65,8 @@ def download(version):
 
 
 def program_of(version):
-    machine = {"aarch64": "arm64", "x86_64": "x64"}[platform.machine()]
-    return Path(OPTIONS.folder) / version / "package" / "bin" / f"browser-linux-{machine}"
+    machine = {"aarch64": "arm64", "arm64": "arm64", "x86_64": "x64"}[platform.machine()]
+    return Path(OPTIONS.folder) / version / "package" / "bin" / f"browser-{platform.system().lower()}-{machine}"
 
 
 class Command:
@@ -77,7 +78,7 @@ class Command:
 
     def __call__(self, *words, server=None, seconds=120):
         settings = {"PATH": os.environ["PATH"], "HOME": self.home, "SB_HOME": f"{self.home}/state",
-                    "SB_BACKEND_URL": server or self.server}
+                    ADDRESS[self.version.startswith("3.")]: server or self.server}
         started = time.time()
         try:
             done = subprocess.run([self.program, *words], env=settings, capture_output=True, text=True, timeout=seconds)

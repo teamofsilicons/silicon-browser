@@ -47,7 +47,6 @@ impl Runtime {
                 .ok_or_else(|| io::Error::other("no local authentication binding"))?;
         let runtime = home.join("runtime");
         state::secure_home(&runtime, true)?;
-        discard_legacy_reports(&runtime)?;
         let directory = runtime.join(hash(&["browser", &credential]));
         state::secure_home(&directory, true)?;
         Ok(Self { directory })
@@ -58,6 +57,7 @@ impl Runtime {
         session: &str,
         command: &str,
         flags: &[String],
+        whole: bool,
         mut emit: impl FnMut(&RunEvent),
     ) -> Result<LocalExecution, Box<dyn std::error::Error>> {
         // Reject invalid input before doing anything in the browser.
@@ -76,7 +76,14 @@ impl Runtime {
         let config = fs::canonicalize(config)?;
         let binary = controller_binary();
         let connection = self.relayed(client, connection);
-        let result = LocalController::new(binary).run(&connection, &namespace, &config, command, flags, &mut emit)?;
+        let result = LocalController::new(binary).whole(whole).run(
+            &connection,
+            &namespace,
+            &config,
+            command,
+            flags,
+            &mut emit,
+        )?;
         Ok(result)
     }
     /// Reach the browser through its local relay, or directly when none can start.
@@ -132,7 +139,8 @@ impl Runtime {
             output.flush()?;
             let expires_at = connection.expires_at;
             let browser = tokio::task::spawn_blocking(move || websocket_endpoint(&connection));
-            crate::relay::serve(listener, relay.token, browser, expires_at).await?;
+            let record = file.clone();
+            crate::relay::serve(listener, relay.token, browser, expires_at, move || record.exists()).await?;
             Ok::<_, Box<dyn std::error::Error>>(())
         })?;
         remove_file(&file)?;
@@ -143,7 +151,7 @@ impl Runtime {
     }
     /// Connect before the first command arrives, so that command does not pay for it.
     pub fn prepare(&self, client: &Client, session: &str) -> Result<(), Box<dyn std::error::Error>> {
-        self.run(client, session, "get url", &[], |_| {}).map(|_| ())
+        self.run(client, session, "get url", &[], false, |_| {}).map(|_| ())
     }
     fn connection(&self, client: &Client, session: &str) -> Result<SessionConnection, Box<dyn std::error::Error>> {
         if let Some((age, connection)) = self.cached(session)?
@@ -183,6 +191,22 @@ impl Runtime {
     }
     pub fn renew(&self, client: &Client, session: &str) -> Result<(), Box<dyn std::error::Error>> {
         self.fetch(client, session).map(|_| ())
+    }
+    /// Stop what still runs here for a session which is over: its controller, and then its relay.
+    pub fn finish(&self, client: &Client, session: &str) -> io::Result<()> {
+        let known = read_json::<CachedConnection>(&self.connection_file(session)).ok().flatten();
+        self.forget_connection(session)?;
+        if let Some(known) = known {
+            let namespace = LocalController::namespace(client.base_url(), &known.connection.principal_id, session);
+            let lock = self.directory.join(format!("{namespace}.lock"));
+            let config = self.directory.join("controller.json");
+            // Without these, no command ever ran here.
+            if lock.is_file() && config.is_file() {
+                LocalController::new(controller_binary()).close(&namespace, &fs::canonicalize(config)?);
+            }
+        }
+        // The relay ends when its record is gone and nobody uses it.
+        remove_file(&self.relay_file(session))
     }
     pub fn forget_connection(&self, session: &str) -> io::Result<()> {
         // A renewal which started before the session ended must not outlive this.
@@ -234,28 +258,6 @@ fn remove_file(path: &Path) -> io::Result<()> {
     }
 }
 
-// Older releases queued command reports here. Discard them without opening their contents.
-fn discard_legacy_reports(runtime: &Path) -> io::Result<()> {
-    for entry in fs::read_dir(runtime)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
-        }
-        let directory = entry.path();
-        state::secure_home(&directory, false)?;
-        for entry in fs::read_dir(&directory)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name == "reports.lock"
-                || name.starts_with("report-") && (name.ends_with(".json") || name.ends_with(".tmp"))
-            {
-                remove_file(&entry.path())?;
-            }
-        }
-    }
-    Ok(())
-}
 fn hash(values: &[&str]) -> String {
     let mut digest = Sha256::new();
     for value in values {
@@ -318,33 +320,6 @@ pub fn controller_binary() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn upgrading_discards_queued_command_reports() {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().join("state");
-        let state = State::update(&home, |state| {
-            state.credential_generation = Some("existing-login".into());
-        })
-        .unwrap();
-        state::secure_home(&home.join("runtime"), true).unwrap();
-        let previous_directory = home.join("runtime").join(hash(&["browser", "existing-login"]));
-        state::secure_home(&previous_directory, true).unwrap();
-        let report = previous_directory.join("report-pending.json");
-        fs::write(&report, b"previous version report").unwrap();
-        let connection = previous_directory.join("connection-existing.json");
-        fs::write(&connection, b"cached connection").unwrap();
-        let unrelated = root.path().join("unrelated");
-        fs::create_dir(&unrelated).unwrap();
-        fs::write(unrelated.join("report-private.json"), b"unrelated file").unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&unrelated, home.join("runtime/linked-directory")).unwrap();
-        let runtime = Runtime::new(&home, &state).unwrap();
-        assert_eq!(runtime.directory, previous_directory);
-        assert!(!report.exists());
-        assert_eq!(fs::read(connection).unwrap(), b"cached connection");
-        assert_eq!(fs::read(unrelated.join("report-private.json")).unwrap(), b"unrelated file");
-    }
 
     #[test]
     fn stale_connection_identity_is_refetched() {

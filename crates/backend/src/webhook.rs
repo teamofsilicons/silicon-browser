@@ -1,5 +1,6 @@
-//! Accounts HMAC notifications invalidate bounded authorization snapshots.
-use crate::{auth_cache::AuthorizationCache, copies::ACCOUNTS_CHANGED, store::Store};
+//! What Accounts tells us about accounts: changed, deleted, access removed. Sign-outs also arrive over the
+//! connection of `TokenChecker`.
+use crate::{account_changes::AccountChanges, copies::ACCOUNTS_CHANGED, store::Store};
 use axum::{
     Json, Router,
     body::Bytes,
@@ -16,7 +17,7 @@ struct WebhookState {
     secret: Arc<str>,
     app_id: Arc<str>,
     store: Store,
-    cache: Arc<AuthorizationCache>,
+    changes: Arc<AccountChanges>,
 }
 #[derive(Deserialize)]
 struct Event {
@@ -26,8 +27,16 @@ struct Event {
     app_id: Option<String>,
     silicon: Option<String>,
     occurred_at: chrono::DateTime<chrono::Utc>,
+    #[serde(default)]
+    data: serde_json::Value,
 }
-pub fn router(store: Store, cache: Arc<AuthorizationCache>, secret: &str, app_id: &str) -> Result<Router, String> {
+impl Event {
+    /// Nothing when the event names no account.
+    fn account(&self) -> &str {
+        self.data["uuid"].as_str().unwrap_or_default()
+    }
+}
+pub fn router(store: Store, changes: Arc<AccountChanges>, secret: &str, app_id: &str) -> Result<Router, String> {
     if !secret.starts_with("whsec_")
         || secret.len() < 8
         || secret.len() > 512
@@ -39,7 +48,7 @@ pub fn router(store: Store, cache: Arc<AuthorizationCache>, secret: &str, app_id
         .route("/webhooks/accounts", post(receive))
         .route("/webhooks/accounts/", post(receive))
         .layer(DefaultBodyLimit::max(1024 * 1024))
-        .with_state(WebhookState { secret: secret.into(), app_id: app_id.into(), store, cache }))
+        .with_state(WebhookState { secret: secret.into(), app_id: app_id.into(), store, changes }))
 }
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, StatusCode> {
     if headers.get_all(name).iter().count() != 1 {
@@ -81,7 +90,7 @@ async fn receive(
         return Err(StatusCode::UNAUTHORIZED);
     }
     let _ = event.occurred_at;
-    state.cache.invalidate();
+    state.changes.note(event.account());
     let inserted = keep_receipt(&state.store, &event).await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     Ok(Json(json!({"received":true,"duplicate":!inserted})))
 }
@@ -108,7 +117,11 @@ async fn keep_receipt(store: &Store, event: &Event) -> Result<bool, sqlx::Error>
     .bind((now - chrono::Duration::days(45)).to_rfc3339())
     .execute(&mut *transaction)
     .await?;
-    sqlx::query("SELECT pg_notify($1, '')").bind(ACCOUNTS_CHANGED).execute(&mut *transaction).await?;
+    sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(ACCOUNTS_CHANGED)
+        .bind(event.account())
+        .execute(&mut *transaction)
+        .await?;
     transaction.commit().await?;
     Ok(inserted > 0)
 }
@@ -133,7 +146,7 @@ mod tests {
     #[tokio::test]
     async fn validates_exact_body_freshness_receiver_and_duplicate_receipts() {
         let store = Store::for_test().await;
-        let app = router(store.clone(), Arc::new(AuthorizationCache::default()), SECRET, "browser").unwrap();
+        let app = router(store.clone(), Arc::new(AccountChanges::default()), SECRET, "browser").unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         let now = chrono::Utc::now().timestamp();
         let body=json!({"event_id":id,"type":"membership.access_removed","app_id":"browser","silicon":null,"occurred_at":chrono::Utc::now().to_rfc3339(),"data":{"uuid":"8HV"}}).to_string();
